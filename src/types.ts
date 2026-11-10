@@ -1,0 +1,50 @@
+export interface RepositorySpec {
+  url: string;
+  branch?: string;
+  destination: string;
+}
+
+export interface IdentityManifest {
+  id: string;
+  name: string;
+  description?: string;
+  version: string;
+  files: { instructions: string; opencode: string };
+  ssh?: {
+    key_ref: string;
+    mount_path?: string;
+    read_only?: boolean;
+    mount_runtime?: boolean;
+  };
+  repositories?: RepositorySpec[];
+  skills?: string[];
+  runtime?: { working_directory?: string };
+  autonomy?: {
+    enabled?: boolean;
+    interval_seconds?: number;
+    initial_prompt?: string;
+  };
+}
+
+export interface ResolvedIdentity {
+  manifest: IdentityManifest;
+  root: string;
+  instructions: string;
+  opencodeConfig: Record<string, unknown>;
+  repositories: RepositorySpec[];
+  skills: Array<{ name: string; source: string }>;
+  fingerprint: string;
+}
+
+export interface AgentInstance {
+  id: string;
+  identityId: string;
+  identityVersion: string;
+  displayName: string;
+  status: string;
+  containerId?: string;
+  containerName: string;
+  slackChannelId?: string;
+  opencodeUrl?: string;
+  createdAt: string;
+}

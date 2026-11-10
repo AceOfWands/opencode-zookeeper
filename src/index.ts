@@ -1,0 +1,42 @@
+import fs from "node:fs/promises";
+import { config } from "./config.js";
+import { logger } from "./logger.js";
+import { IdentityCatalog } from "./identity/catalog.js";
+import { IdentityProvisioner } from "./identity/provisioner.js";
+import { AgentRegistry } from "./agents/registry.js";
+import { AgentManager } from "./agents/manager.js";
+import { DockerRuntime } from "./runtime/docker-runtime.js";
+import { SlackGateway } from "./slack/gateway.js";
+import { AgentScheduler } from "./scheduler.js";
+import { buildHttpServer } from "./http/server.js";
+import { closeDatabase } from "./db.js";
+
+await fs.mkdir(config.instanceRoot, { recursive: true });
+const catalog = new IdentityCatalog();
+const registry = new AgentRegistry();
+const runtime = new DockerRuntime();
+let manager!: AgentManager;
+const slack = new SlackGateway(registry, async (instanceId, text, channelId) => {
+  const response = await manager.sendMessage(instanceId, text);
+  await slack.postMessage(channelId, response);
+});
+manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, slack);
+
+await slack.start();
+const server = buildHttpServer(catalog, manager, registry);
+await server.listen({ port: config.PORT, host: "0.0.0.0" });
+logger.info({ port: config.PORT, runtime: config.CONTAINER_RUNTIME }, "Orchestrator HTTP API listening");
+
+await manager.recover();
+const scheduler = new AgentScheduler(manager, registry, catalog, slack);
+scheduler.start();
+
+async function shutdown(signal: string) {
+  logger.info({ signal }, "Shutting down orchestrator");
+  scheduler.stop();
+  await server.close();
+  closeDatabase();
+  process.exit(0);
+}
+process.once("SIGINT", () => void shutdown("SIGINT"));
+process.once("SIGTERM", () => void shutdown("SIGTERM"));

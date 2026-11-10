@@ -1,0 +1,18 @@
+id: software-architect
+name: Software Architect
+description: Senior software architect focused on coherent, maintainable systems.
+version: 1.0.0
+files:
+  instructions: AGENTS.md
+  opencode: opencode.json
+repositories: []
+skills:
+  - architecture-review
+runtime:
+  working_directory: /workspace
+autonomy:
+  enabled: false
+  interval_seconds: 900
+  initial_prompt: >
+    Consider whether you have a useful, timely update for the human.
+    If not, remain silent. Do not invent progress or claim work was performed.

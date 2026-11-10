@@ -1,0 +1,170 @@
+# Slack Agent Orchestrator
+
+TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a dedicated private Slack channel. It supports an identity catalog, per-instance workspaces, optional SSH key mounts, repository bootstrap, OpenCode skills, SQLite metadata, Docker Engine API (including Podman's Docker-compatible API), and opt-in proactive scheduling.
+
+## Architecture
+
+- One Slack App/bot shared by all agents.
+- One private Slack channel per agent instance.
+- One container + OpenCode server + persistent workspace/state volume per instance.
+- Identity profiles are versioned filesystem templates; running instances pin a snapshot.
+- SQLite stores identity/instance/runtime/channel metadata only. It does not store Slack messages or conversation transcripts.
+- OpenCode stores its own sessions under the persistent per-instance data directory.
+
+## Requirements
+
+- Node.js 22+ for local development, or Docker/Podman.
+- Docker Engine socket or Podman socket exposed to the orchestrator container.
+- Slack app with Socket Mode enabled.
+- OpenCode-compatible image. `docker/sandbox-templates:opencode` is the configured default, but validate that image's startup command, filesystem layout, OpenCode binary and runtime compatibility before using it in production.
+- Git access and credentials for private repositories, if any.
+
+## Quick start (Docker)
+
+1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`.
+2. Configure bot scopes: `chat:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `users:read`, `app_mentions:read`. Subscribe to `message.channels` and `message.groups`. Reinstall the app after changing scopes.
+3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID, provider credentials, a strong `OPENCODE_SERVER_PASSWORD` and a random `ADMIN_PASSWORD` (at least 24 characters).
+4. Add an identity under `identity-catalog/identities/`.
+5. Set `HOST_INSTANCE_ROOT` and `HOST_SSH_SECRETS_DIR` in `.env` to absolute paths on the Docker/Podman host. This is essential: bind mount source paths are resolved by the host daemon, not by the orchestrator container. The defaults in `.env.example` are placeholders.
+6. Start:
+   ```bash
+   mkdir -p data instances secrets/ssh
+   sudo chown -R 1000:1000 data instances
+   docker compose build
+   docker compose up -d
+   ```
+7. Create an agent:
+   ```bash
+   curl -X POST http://127.0.0.1:3000/agents \
+     -H 'content-type: application/json' \
+     -d '{"identityId":"software-architect","displayName":"Alex"}'
+   ```
+8. The orchestrator creates a private Slack channel, invites the configured owner (the bot is already a member), provisions the workspace, starts OpenCode and creates a session. Message the agent in that channel.
+
+### Podman
+
+Podman exposes a Docker-compatible API. Start its socket and mount it at the path configured by `DOCKER_SOCKET_PATH`. For rootless Podman, the socket commonly lives at `/run/user/<uid>/podman/podman.sock`; mount that socket into the orchestrator and set `CONTAINER_RUNTIME=podman`. The runtime adapter uses Dockerode over the configured socket. Ensure the container user can access the socket.
+
+Example (host-side socket activation):
+```bash
+systemctl --user enable --now podman.socket
+```
+Then adapt `compose.yaml` socket mount to the actual host path. Rootless Podman is preferred where feasible.
+
+## Identity catalog
+
+Example:
+```text
+identity-catalog/
+└── identities/
+    └── software-architect/
+        ├── identity.yaml
+        ├── AGENTS.md
+        ├── opencode.json
+        ├── repositories.yaml
+        └── skills/
+            └── architecture-review/
+                └── SKILL.md
+```
+
+`identity.yaml`:
+```yaml
+id: software-architect
+name: Software Architect
+description: Senior architect
+version: 1.0.0
+files:
+  instructions: AGENTS.md
+  opencode: opencode.json
+ssh:
+  key_ref: github-readonly
+  mount_path: /home/opencode/.ssh/id_ed25519
+  read_only: true
+repositories:
+  - url: https://github.com/example/service.git
+    branch: main
+    destination: service
+skills:
+  - architecture-review
+runtime:
+  working_directory: /workspace
+autonomy:
+  enabled: false
+  interval_seconds: 900
+  initial_prompt: >
+    Review the current context and decide whether there is a useful,
+    non-disruptive update for the human. If not, do not send anything.
+```
+
+SSH keys are never stored in the identity catalog. `key_ref` resolves to a file under `SSH_SECRETS_DIR` (default `/run/secrets/ssh`). For SSH-style Git URLs, the provisioner uses the key for cloning. If `ssh.mount_runtime: true`, the same key is additionally mounted read-only into the agent container. A read-only mount does not prevent reading or exfiltration: use a dedicated, read-only deploy key and strict egress controls. Configure known_hosts in the orchestrator environment; host key checking is strict.
+
+`repositories.yaml` is optional and overrides the manifest's repository list:
+```yaml
+repositories:
+  - url: git@github.com:org/private-repo.git
+    branch: main
+    destination: private-repo
+```
+
+## OpenCode configuration
+
+The default profile is intentionally restrictive. `bash` is denied, edits require approval and external directories are denied. Adjust permissions only for trusted identities. The example is validated as JSON by this app but must also be checked against the OpenCode schema for the pinned image version.
+
+OpenCode HTTP API is accessed internally from the orchestrator using `opencode serve`. It uses HTTP Basic authentication configured by `OPENCODE_SERVER_PASSWORD`. No OpenCode port is published on the host.
+
+The OpenCode API is version-sensitive. This implementation uses `/global/health`, `/session`, `/session/:id/message`, `/session/:id/prompt_async`, `/session/:id/message` and `/event`. Review `GET /doc` for the exact OpenAPI contract in the deployed image.
+
+## API
+
+- `GET /health`
+- `GET /identities`
+- `GET /identities/:id`
+- `POST /identities/:id/validate`
+- `POST /agents` body `{ "identityId": "...", "displayName": "Alex" }`
+- `GET /agents`
+- `GET /agents/:id`
+- `POST /agents/:id/stop`
+- `POST /agents/:id/start`
+- `POST /agents/:id/restart`
+- `DELETE /agents/:id`
+- `POST /agents/:id/message` body `{ "text": "..." }`
+
+## Slack behavior
+
+Incoming messages in mapped private channels are routed to the corresponding OpenCode session. Bot messages and message edits are ignored. Outgoing responses are posted back into the same channel. Each channel maps to one agent instance; agents do not communicate with one another.
+
+## Autonomy
+
+An identity can opt into a scheduler via `autonomy.enabled`. On each interval, the scheduler asks OpenCode to decide whether there is a useful proactive message. It sends a message only if OpenCode returns a `PROACTIVE:` line followed by non-empty text. This is a simple baseline, not a guaranteed reliable planning system. Tune intervals and budgets carefully; the scheduler can incur model costs.
+
+## Security notes
+
+- Docker socket access is effectively host administrative access. Anyone who compromises the orchestrator can control the host runtime. Protect the API, host and socket.
+- The API enforces `ADMIN_PASSWORD` when configured. Set it in production. Add TLS, rate limiting and network restrictions before exposing it beyond localhost.
+- Never expose OpenCode ports publicly.
+- Use non-root agent containers, read-only secret mounts, resource limits and restricted networks.
+- Container security options vary by runtime and image; test the chosen image under the target Docker/Podman version.
+- Do not assume `docker/sandbox-templates:opencode` is a generic Docker Engine image. Docker documents it in the context of Docker Sandboxes; verify its entrypoint and compatibility with standard Docker/Podman before deployment.
+- The scheduler and message handling are intentionally single-process. Run one orchestrator replica unless you add distributed leader election/locking.
+
+## Development
+
+```bash
+cp .env.example .env
+npm install
+npm run dev
+```
+
+This starts the backend on port `3000` and the Vite frontend on port `5173`.
+Open `http://localhost:5173/` during development; the production build is served
+by the backend on port `3000`.
+
+Validate the sample catalog:
+```bash
+npm run identity:validate
+npm test
+```
+
+## Identity catalog UI
+
+The orchestrator also serves a web UI at `http://localhost:3000/` for creating, editing, duplicating and deleting identity definitions. It does not control running agent instances; provisioned agents retain their snapshots. See [docs/IDENTITY-CATALOG-UI.md](docs/IDENTITY-CATALOG-UI.md).

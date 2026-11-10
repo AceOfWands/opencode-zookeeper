@@ -1,0 +1,59 @@
+import { db } from "../db.js";
+import type { AgentInstance } from "../types.js";
+
+export class AgentRegistry {
+  registerIdentity(identity: { id: string; version: string; name: string; description?: string; root: string; fingerprint: string }): void {
+    db.prepare(`INSERT OR IGNORE INTO identities(id,version,name,description,root_path,fingerprint,registered_at)
+      VALUES(?,?,?,?,?,?,?)`).run(identity.id, identity.version, identity.name, identity.description ?? null,
+      identity.root, identity.fingerprint, new Date().toISOString());
+  }
+
+  create(input: {
+    id: string; identityId: string; identityVersion: string; displayName: string; containerName: string;
+    workspacePath: string; statePath: string; channelId?: string;
+  }): void {
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO agent_instances
+      (id,identity_id,identity_version,display_name,status,container_name,workspace_path,state_path,slack_channel_id,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(input.id, input.identityId, input.identityVersion, input.displayName,
+      "provisioning", input.containerName, input.workspacePath, input.statePath, input.channelId ?? null, now, now);
+  }
+
+  update(id: string, fields: Partial<Pick<AgentInstance, "status" | "containerId" | "slackChannelId" | "opencodeUrl">>): void {
+    const columns: string[] = [];
+    const values: unknown[] = [];
+    for (const [key, value] of Object.entries(fields)) {
+      const column = ({ status: "status", containerId: "container_id", slackChannelId: "slack_channel_id", opencodeUrl: "opencode_url" } as const)[key as keyof typeof fields];
+      if (column) { columns.push(`${column} = ?`); values.push(value ?? null); }
+    }
+    if (!columns.length) return;
+    columns.push("updated_at = ?");
+    values.push(new Date().toISOString(), id);
+    db.prepare(`UPDATE agent_instances SET ${columns.join(", ")} WHERE id = ?`).run(...values);
+  }
+
+  get(id: string): AgentInstance | undefined {
+    const row = db.prepare("SELECT * FROM agent_instances WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    return row ? this.map(row) : undefined;
+  }
+  getByChannel(channelId: string): AgentInstance | undefined {
+    const row = db.prepare("SELECT * FROM agent_instances WHERE slack_channel_id = ?").get(channelId) as Record<string, unknown> | undefined;
+    return row ? this.map(row) : undefined;
+  }
+  list(): AgentInstance[] {
+    return (db.prepare("SELECT * FROM agent_instances ORDER BY created_at DESC").all() as Record<string, unknown>[]).map(r => this.map(r));
+  }
+  remove(id: string): void { db.prepare("DELETE FROM agent_instances WHERE id = ?").run(id); }
+
+  private map(row: Record<string, unknown>): AgentInstance {
+    return {
+      id: String(row.id), identityId: String(row.identity_id), identityVersion: String(row.identity_version),
+      displayName: String(row.display_name), status: String(row.status),
+      containerId: row.container_id ? String(row.container_id) : undefined,
+      containerName: String(row.container_name),
+      slackChannelId: row.slack_channel_id ? String(row.slack_channel_id) : undefined,
+      opencodeUrl: row.opencode_url ? String(row.opencode_url) : undefined,
+      createdAt: String(row.created_at)
+    };
+  }
+}

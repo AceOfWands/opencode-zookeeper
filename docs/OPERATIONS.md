@@ -1,0 +1,38 @@
+# Operations and design notes
+
+## Important image compatibility check
+
+`docker/sandbox-templates:opencode` is documented by Docker in its Docker Sandboxes workflow. Do not assume it is a general-purpose Docker Engine/Podman workload image. Before using it, inspect:
+- image entrypoint and default user;
+- availability of `sh`, `opencode`, `git` and CA certificates;
+- expected HOME and OpenCode data directories;
+- whether `opencode serve` can be used as the container command;
+- whether the image accepts the `OPENCODE_SERVER_PASSWORD` environment variable;
+- whether it can attach to a normal user-defined bridge network.
+
+If it is not compatible, build a dedicated agent image from an official OpenCode installation base and pin the OpenCode version. The orchestrator's `AGENT_IMAGE` is configurable.
+
+## Docker socket
+
+The socket mount grants near-root control over the host. A read-only bind mount of the socket does not make the Docker API read-only. Restrict who can call the orchestrator's management API, keep it on a private network, and consider a narrowly scoped socket proxy if you need a stronger boundary.
+
+## Podman
+
+Set `CONTAINER_RUNTIME=podman` for diagnostics/documentation, but the implementation uses Dockerode against the Docker-compatible API socket. Podman compatibility is not a separate implementation. Validate all used API operations with your Podman version.
+
+## Slack channel provisioning
+
+The app creates a private channel and invites the configured owner and bot. Slack scopes and events must be enabled and the app reinstalled. Slack may reject channel names that already exist or contain unsupported characters; generated names include a short instance suffix.
+
+## Agent state
+
+OpenCode's persistent data directory is mounted from `instances/<id>/opencode-state`. A small `instance-state.json` stores the OpenCode session ID and scheduler timestamp outside SQLite. This is operational linkage, not a transcript store. Conversation messages remain in OpenCode's own state.
+
+## SSH
+
+Runtime SSH mount is opt-in (`ssh.mount_runtime: true`). `key_ref` must be a basename within `SSH_SECRETS_DIR`. The private key is used by the provisioner for SSH repository clones. If runtime mounting is enabled, it is also mounted read-only. The agent can still read it; treat it as an exposed credential and scope it accordingly.
+
+
+## Host bind-mount path translation
+
+The orchestrator runs in a container but asks the host Docker/Podman daemon to create agent containers. Bind-mount source paths are interpreted by that daemon on the host. Therefore `HOST_INSTANCE_ROOT` and `HOST_SSH_SECRETS_DIR` must be absolute host paths corresponding to the directories mounted inside the orchestrator as `INSTANCE_ROOT` and `SSH_SECRETS_DIR`. The manager translates paths before creating agent containers.

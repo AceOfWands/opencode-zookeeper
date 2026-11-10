@@ -1,0 +1,178 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import crypto from "node:crypto";
+import { config } from "../config.js";
+import { logger } from "../logger.js";
+import type { AgentInstance, ResolvedIdentity } from "../types.js";
+import { IdentityCatalog } from "../identity/catalog.js";
+import { IdentityProvisioner } from "../identity/provisioner.js";
+import { AgentRegistry } from "./registry.js";
+import type { ContainerRuntime, BindMount } from "../runtime/container-runtime.js";
+import { OpenCodeClient } from "../opencode/client.js";
+import type { SlackGateway } from "../slack/gateway.js";
+
+interface InstanceState { sessionId?: string; identityFingerprint: string }
+
+export class AgentManager {
+  constructor(
+    private readonly catalog: IdentityCatalog,
+    private readonly provisioner: IdentityProvisioner,
+    private readonly runtime: ContainerRuntime,
+    private readonly registry: AgentRegistry,
+    private readonly slack: SlackGateway
+  ) {}
+
+  private stateFile(id: string): string { return path.join(config.instanceRoot, id, "instance-state.json"); }
+
+  async create(identityId: string, displayName: string): Promise<AgentInstance> {
+    const identity = await this.catalog.resolve(identityId);
+    this.registry.registerIdentity({
+      id: identity.manifest.id, version: identity.manifest.version, name: identity.manifest.name,
+      description: identity.manifest.description, root: identity.root, fingerprint: identity.fingerprint
+    });
+    const id = crypto.randomUUID();
+    const safeName = `${config.SLACK_CHANNEL_PREFIX}-${displayName.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}-${id.slice(0, 6)}`;
+    const prepared = await this.provisioner.prepare(identity, id);
+    const channelId = await this.slack.createPrivateChannel(safeName);
+    const containerName = `agent-${id.slice(0, 12)}`;
+    this.registry.create({
+      id, identityId, identityVersion: identity.manifest.version, displayName, containerName,
+      workspacePath: prepared.workspace, statePath: prepared.state, channelId
+    });
+    try {
+      await this.startPrepared(id, identity, prepared, containerName);
+      const instance = this.registry.get(id)!;
+      if (channelId) await this.slack.postMessage(channelId,
+        `Hello, I'm *${displayName}*. My identity is \`${identityId}@${identity.manifest.version}\`. How can I help?`);
+      return instance;
+    } catch (error) {
+      this.registry.update(id, { status: "error" });
+      throw error;
+    }
+  }
+
+  private async startPrepared(id: string, identity: ResolvedIdentity,
+    prepared: { root: string; workspace: string; state: string; sshKeyPath?: string }, containerName: string): Promise<void> {
+    // Docker/Podman resolves bind source paths on the HOST, not inside this
+    // orchestrator container. Translate the mounted container paths accordingly.
+    const toHostPath = (containerPath: string, containerRoot: string, hostRoot: string): string => {
+      const relative = path.relative(containerRoot, containerPath);
+      if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("Mount path is outside its configured root");
+      return path.join(hostRoot, relative);
+    };
+    const mounts: BindMount[] = [
+      { source: toHostPath(prepared.workspace, config.instanceRoot, config.hostInstanceRoot), target: "/workspace" },
+      { source: toHostPath(prepared.state, config.instanceRoot, config.hostInstanceRoot), target: "/home/opencode/.local/share/opencode" }
+    ];
+    if (prepared.sshKeyPath && identity.manifest.ssh) {
+      const hostKeyPath = toHostPath(prepared.sshKeyPath, config.sshSecretsDir, config.hostSshSecretsDir);
+      mounts.push({ source: hostKeyPath, target: identity.manifest.ssh.mount_path ?? "/home/opencode/.ssh/id_ed25519", readOnly: true });
+    }
+    const env: Record<string, string> = {
+      OPENCODE_SERVER_PASSWORD: config.OPENCODE_SERVER_PASSWORD,
+      HOME: "/home/opencode"
+    };
+    if (config.OPENAI_API_KEY) env.OPENAI_API_KEY = config.OPENAI_API_KEY;
+    if (config.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = config.ANTHROPIC_API_KEY;
+
+    const containerId = await this.runtime.create({
+      name: containerName,
+      image: config.AGENT_IMAGE,
+      env,
+      mounts,
+      command: ["sh", "-lc", `opencode serve --hostname 0.0.0.0 --port ${config.OPENCODE_PORT}`]
+    });
+    this.registry.update(id, { containerId, status: "starting" });
+    await this.runtime.start(containerId);
+    // Container IP is resolved on the host-side Docker network by inspection below.
+    const endpoint = await this.resolveContainerEndpoint(containerId);
+    const client = new OpenCodeClient(endpoint, config.OPENCODE_SERVER_PASSWORD);
+    await client.waitForHealth();
+    let state: InstanceState = { identityFingerprint: identity.fingerprint };
+    try { state = JSON.parse(await fs.readFile(this.stateFile(id), "utf8")) as InstanceState; } catch { /* first start */ }
+    if (!state.sessionId) {
+      const session = await client.createSession(`${identity.manifest.name} - ${id.slice(0, 8)}`);
+      state.sessionId = session.id;
+      state.identityFingerprint = identity.fingerprint;
+      await fs.writeFile(this.stateFile(id), JSON.stringify(state, null, 2), { mode: 0o600 });
+    }
+    this.registry.update(id, { opencodeUrl: endpoint, status: "running" });
+  }
+
+  private async resolveContainerEndpoint(containerId: string): Promise<string> {
+    // Runtime abstraction intentionally exposes no engine-specific inspect method.
+    // Container DNS works when orchestrator and agents share a user-defined network.
+    // On the default bridge, use the runtime's inspect extension when available.
+    const runtime = this.runtime as ContainerRuntime & { endpointFor?: (id: string, port: number) => Promise<string> };
+    if (runtime.endpointFor) return runtime.endpointFor(containerId, config.OPENCODE_PORT);
+    throw new Error("ContainerRuntime.endpointFor is not implemented. Configure a user-defined network and implement endpoint discovery.");
+  }
+
+  async sendMessage(id: string, text: string): Promise<string> {
+    const instance = this.registry.get(id);
+    if (!instance?.containerId || !instance.opencodeUrl) throw new Error("Agent is not running");
+    const state = JSON.parse(await fs.readFile(this.stateFile(id), "utf8")) as InstanceState;
+    if (!state.sessionId) throw new Error("OpenCode session state is missing");
+    const client = new OpenCodeClient(instance.opencodeUrl, config.OPENCODE_SERVER_PASSWORD);
+    const message = await client.prompt(state.sessionId, text);
+    return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
+  }
+
+  async start(id: string): Promise<void> {
+    const instance = this.registry.get(id);
+    if (!instance) throw new Error("Agent not found");
+    const root = path.join(config.instanceRoot, id);
+    const snapshot = JSON.parse(await fs.readFile(path.join(root, "identity-snapshot.json"), "utf8")) as {
+      manifest: ResolvedIdentity["manifest"]; fingerprint: string;
+    };
+    const workspace = path.join(root, "workspace");
+    const opencodeConfig = JSON.parse(await fs.readFile(path.join(workspace, "opencode.json"), "utf8")) as Record<string, unknown>;
+    const identity: ResolvedIdentity = {
+      manifest: snapshot.manifest, root, instructions: await fs.readFile(path.join(workspace, "AGENTS.md"), "utf8"),
+      opencodeConfig, repositories: [], skills: [], fingerprint: snapshot.fingerprint
+    };
+    const prepared = { root, workspace, state: path.join(root, "opencode-state"),
+      sshKeyPath: identity.manifest.ssh?.mount_runtime ? path.join(config.sshSecretsDir, identity.manifest.ssh.key_ref) : undefined };
+    await this.startPrepared(id, identity, prepared, instance.containerName);
+  }
+
+  async stop(id: string): Promise<void> {
+    const instance = this.registry.get(id);
+    if (!instance) throw new Error("Agent not found");
+    if (instance.containerId) await this.runtime.stop(instance.containerId);
+    this.registry.update(id, { status: "stopped", opencodeUrl: undefined });
+  }
+
+  async restart(id: string): Promise<void> {
+    await this.stop(id);
+    const instance = this.registry.get(id)!;
+    if (instance.containerId) await this.runtime.remove(instance.containerId);
+    this.registry.update(id, { containerId: undefined });
+    await this.start(id);
+  }
+
+  async destroy(id: string): Promise<void> {
+    const instance = this.registry.get(id);
+    if (!instance) throw new Error("Agent not found");
+    if (instance.containerId) await this.runtime.remove(instance.containerId);
+    if (instance.slackChannelId) await this.slack.archiveChannel(instance.slackChannelId);
+    await fs.rm(path.join(config.instanceRoot, id), { recursive: true, force: true });
+    this.registry.remove(id);
+  }
+
+  async recover(): Promise<void> {
+    for (const instance of this.registry.list()) {
+      if (instance.status === "running" || instance.status === "starting" || instance.status === "provisioning") {
+        try { await this.restart(instance.id); }
+        catch (error) {
+          logger.error({ error, instanceId: instance.id }, "Agent recovery failed");
+          this.registry.update(instance.id, { status: "error" });
+        }
+      }
+    }
+  }
+
+  get(id: string): AgentInstance | undefined { return this.registry.get(id); }
+  list(): AgentInstance[] { return this.registry.list(); }
+  identity(id: string): Promise<ResolvedIdentity> { return this.catalog.resolve(id); }
+}

@@ -1,0 +1,51 @@
+import path from "node:path";
+import { z } from "zod";
+
+const EnvSchema = z.object({
+  PORT: z.coerce.number().int().positive().default(3000),
+  LOG_LEVEL: z.string().default("info"),
+  DATABASE_PATH: z.string().default("./data/orchestrator.sqlite"),
+  IDENTITY_CATALOG_PATH: z.string().default("./identity-catalog"),
+  INSTANCE_ROOT: z.string().default("./instances"),
+  HOST_INSTANCE_ROOT: z.string().optional(),
+  HOST_SSH_SECRETS_DIR: z.string().optional(),
+  SSH_SECRETS_DIR: z.string().default("/run/secrets/ssh"),
+  CONTAINER_RUNTIME: z.enum(["docker", "podman"]).default("docker"),
+  DOCKER_SOCKET_PATH: z.string().default("/var/run/docker.sock"),
+  AGENT_IMAGE: z.string().default("docker/sandbox-templates:opencode"),
+  OPENCODE_PORT: z.coerce.number().int().positive().default(4096),
+  OPENCODE_SERVER_PASSWORD: z.string().min(16),
+  CONTAINER_NETWORK: z.string().optional(),
+  AGENT_MEMORY_LIMIT: z.string().default("2g"),
+  AGENT_NANO_CPUS: z.coerce.number().int().positive().default(2_000_000_000),
+  AUTONOMY_TICK_MS: z.coerce.number().int().positive().default(60_000),
+  AUTONOMY_ENABLED: z.string().default("true"),
+  SLACK_BOT_TOKEN: z.string().optional(),
+  SLACK_APP_TOKEN: z.string().optional(),
+  SLACK_SIGNING_SECRET: z.string().optional(),
+  SLACK_OWNER_USER_ID: z.string().optional(),
+  SLACK_CHANNEL_PREFIX: z.string().default("agent"),
+  ADMIN_PASSWORD: z.string().min(24).optional(),
+  OPENAI_API_KEY: z.string().optional(),
+  ANTHROPIC_API_KEY: z.string().optional()
+});
+
+const parsed = EnvSchema.safeParse(process.env);
+if (!parsed.success) {
+  throw new Error(`Invalid environment: ${parsed.error.message}`);
+}
+
+export const config = {
+  ...parsed.data,
+  autonomyEnabled: parsed.data.AUTONOMY_ENABLED.toLowerCase() === "true",
+  databasePath: path.resolve(parsed.data.DATABASE_PATH),
+  identityCatalogPath: path.resolve(parsed.data.IDENTITY_CATALOG_PATH),
+  instanceRoot: path.resolve(parsed.data.INSTANCE_ROOT),
+  hostInstanceRoot: path.resolve(parsed.data.HOST_INSTANCE_ROOT ?? parsed.data.INSTANCE_ROOT),
+  hostSshSecretsDir: path.resolve(parsed.data.HOST_SSH_SECRETS_DIR ?? parsed.data.SSH_SECRETS_DIR),
+  sshSecretsDir: path.resolve(parsed.data.SSH_SECRETS_DIR)
+};
+
+export function slackConfigured(): boolean {
+  return Boolean(config.SLACK_BOT_TOKEN && config.SLACK_APP_TOKEN && config.SLACK_OWNER_USER_ID);
+}

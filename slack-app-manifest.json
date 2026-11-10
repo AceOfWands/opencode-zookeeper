@@ -1,0 +1,32 @@
+{
+  "display_information": {
+    "name": "Agent Orchestrator",
+    "description": "Routes conversations to isolated OpenCode agents",
+    "background_color": "#172033"
+  },
+  "features": {
+    "bot_user": { "display_name": "Agent Orchestrator", "always_online": false },
+    "app_home": { "home_tab_enabled": false, "messages_tab_enabled": false, "messages_tab_read_only_enabled": true }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "chat:write",
+        "channels:manage",
+        "channels:read",
+        "channels:history",
+        "groups:write",
+        "groups:read",
+        "groups:history",
+        "users:read",
+        "app_mentions:read"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "bot_events": ["message.channels", "message.groups"]
+    },
+    "socket_mode_enabled": true
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "name": "slack-agent-orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n backend,frontend \"npm:dev:server\" \"npm:dev:frontend\"",
+    "dev:server": "node --env-file=.env --import tsx --watch src/index.ts",
+    "dev:frontend": "vite --config frontend/vite.config.ts",
+    "build": "npm run build:frontend && tsc -p tsconfig.json",
+    "build:frontend": "tsc --noEmit -p frontend/tsconfig.json && vite build --config frontend/vite.config.ts",
+    "start": "node dist/index.js",
+    "identity:validate": "tsx src/cli.ts validate",
+    "identity:list": "tsx src/cli.ts list",
+    "test": "vitest run",
+    "typecheck:frontend": "tsc --noEmit -p frontend/tsconfig.json"
+  },
+  "dependencies": {
+    "@fastify/static": "^10.1.10",
+    "@slack/bolt": "^4.2.1",
+    "better-sqlite3": "^12.2.0",
+    "dockerode": "^4.0.7",
+    "fastify": "^5.5.0",
+    "js-yaml": "^4.1.0",
+    "pino": "^9.9.0",
+    "zod": "^4.1.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/dockerode": "^3.3.43",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^24.3.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "concurrently": "^10.0.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.1.14",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "vite": "^7.3.8",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,39 @@
+services:
+  orchestrator:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: slack-agent-orchestrator:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "3000"
+      DATABASE_PATH: /app/data/orchestrator.sqlite
+      IDENTITY_CATALOG_PATH: /app/identity-catalog
+      INSTANCE_ROOT: /app/instances
+      HOST_INSTANCE_ROOT: ${HOST_INSTANCE_ROOT:-./instances}
+      SSH_SECRETS_DIR: /run/secrets/ssh
+      HOST_SSH_SECRETS_DIR: ${HOST_SSH_SECRETS_DIR:-./secrets/ssh}
+      CONTAINER_RUNTIME: docker
+      DOCKER_SOCKET_PATH: /var/run/docker.sock
+      AGENT_IMAGE: docker/sandbox-templates:opencode
+      OPENCODE_PORT: "4096"
+      OPENCODE_SERVER_PASSWORD: ${OPENCODE_SERVER_PASSWORD}
+    networks:
+      - agent-net
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/app/data
+      - ./identity-catalog:/app/identity-catalog:ro
+      - ${HOST_INSTANCE_ROOT:-./instances}:/app/instances
+      - ${HOST_SSH_SECRETS_DIR:-./secrets/ssh}:/run/secrets/ssh:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    security_opt:
+      - no-new-privileges:true
+    # Docker socket access is effectively host-root-equivalent. Protect this service accordingly.
+
+networks:
+  agent-net:
+    name: slack-agent-net
+    driver: bridge

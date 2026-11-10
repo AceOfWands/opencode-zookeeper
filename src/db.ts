@@ -1,0 +1,43 @@
+import fs from "node:fs";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { config } from "./config.js";
+
+fs.mkdirSync(path.dirname(config.databasePath), { recursive: true });
+export const db: Database.Database = new Database(config.databasePath);
+db.pragma("journal_mode = WAL");
+db.pragma("foreign_keys = ON");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS identities (
+  id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT,
+  root_path TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  registered_at TEXT NOT NULL,
+  PRIMARY KEY (id, version)
+);
+CREATE TABLE IF NOT EXISTS agent_instances (
+  id TEXT PRIMARY KEY,
+  identity_id TEXT NOT NULL,
+  identity_version TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  container_id TEXT,
+  container_name TEXT NOT NULL,
+  workspace_path TEXT NOT NULL,
+  state_path TEXT NOT NULL,
+  slack_channel_id TEXT,
+  opencode_url TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY(identity_id, identity_version) REFERENCES identities(id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_instances_channel ON agent_instances(slack_channel_id);
+`);
+
+export function closeDatabase(): void {
+  db.close();
+}

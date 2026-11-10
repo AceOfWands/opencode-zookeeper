@@ -1,0 +1,77 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { config } from "../config.js";
+import type { ResolvedIdentity } from "../types.js";
+
+function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr += chunk.toString(); });
+    child.on("error", reject);
+    child.on("close", code => code === 0 ? resolve() : reject(new Error(`${command} failed (${code}): ${stderr}`)));
+  });
+}
+
+export class IdentityProvisioner {
+  async prepare(identity: ResolvedIdentity, instanceId: string): Promise<{
+    root: string; workspace: string; state: string; sshKeyPath?: string;
+  }> {
+    const root = path.join(config.instanceRoot, instanceId);
+    const workspace = path.join(root, "workspace");
+    const state = path.join(root, "opencode-state");
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.mkdir(path.join(state, "config", "opencode", "skills"), { recursive: true });
+
+    // Persist the exact identity version used by this instance. Existing agents must not
+    // silently inherit later catalog edits when restarted.
+    await fs.writeFile(path.join(root, "identity-snapshot.json"), JSON.stringify({
+      manifest: identity.manifest,
+      fingerprint: identity.fingerprint
+    }, null, 2), { mode: 0o600 });
+
+    let sshKeyPath: string | undefined;
+    if (identity.manifest.ssh) {
+      const keyRef = identity.manifest.ssh.key_ref;
+      if (path.basename(keyRef) !== keyRef || keyRef.includes("..")) throw new Error("Invalid SSH key_ref");
+      sshKeyPath = path.join(config.sshSecretsDir, keyRef);
+      const stat = await fs.stat(sshKeyPath);
+      if (!stat.isFile()) throw new Error("SSH key reference is not a regular file");
+    }
+
+    await fs.writeFile(path.join(workspace, "AGENTS.md"), identity.instructions, { mode: 0o644 });
+    const projectConfig = { ...identity.opencodeConfig };
+    await fs.writeFile(path.join(workspace, "opencode.json"), JSON.stringify(projectConfig, null, 2), { mode: 0o644 });
+
+    for (const skill of identity.skills) {
+      const destination = path.join(workspace, ".opencode", "skills", skill.name);
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.cp(skill.source, destination, { recursive: true });
+    }
+
+    for (const repository of identity.repositories) {
+      const destination = path.resolve(workspace, repository.destination);
+      if (!destination.startsWith(workspace + path.sep)) throw new Error("Repository destination escapes workspace");
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      const args = ["clone", "--depth", "1"];
+      if (repository.branch) args.push("--branch", repository.branch);
+      args.push(repository.url, destination);
+      const env = { ...process.env };
+      if (sshKeyPath && repository.url.startsWith("git@")) {
+        env.GIT_SSH_COMMAND = `ssh -i ${sshKeyPath} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes`;
+      }
+      await run("git", args, workspace, env);
+    }
+
+    if (!identity.manifest.ssh?.mount_runtime) sshKeyPath = undefined;
+    await fs.writeFile(path.join(root, "instance.json"), JSON.stringify({
+      identityId: identity.manifest.id,
+      identityVersion: identity.manifest.version,
+      identityFingerprint: identity.fingerprint,
+      createdAt: new Date().toISOString()
+    }, null, 2), { mode: 0o600 });
+
+    return { root, workspace, state, sshKeyPath };
+  }
+}

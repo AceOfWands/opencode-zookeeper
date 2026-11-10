@@ -1,0 +1,120 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import crypto from "node:crypto";
+import yaml from "js-yaml";
+import { z } from "zod";
+import { config } from "../config.js";
+import type { IdentityManifest, RepositorySpec, ResolvedIdentity } from "../types.js";
+
+const RepositorySchema = z.object({
+  url: z.string().min(1),
+  branch: z.string().optional(),
+  destination: z.string().min(1)
+}).strict();
+
+const ManifestSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  version: z.string().min(1),
+  files: z.object({ instructions: z.string(), opencode: z.string() }),
+  ssh: z.object({
+    key_ref: z.string().min(1),
+    mount_path: z.string().optional(),
+    read_only: z.boolean().optional(),
+    mount_runtime: z.boolean().optional()
+  }).optional(),
+  repositories: z.array(RepositorySchema).optional(),
+  skills: z.array(z.string()).optional(),
+  runtime: z.object({ working_directory: z.string().optional() }).optional(),
+  autonomy: z.object({
+    enabled: z.boolean().optional(),
+    interval_seconds: z.number().int().positive().optional(),
+    initial_prompt: z.string().optional()
+  }).optional()
+});
+
+function safeChild(root: string, relative: string): string {
+  const resolved = path.resolve(root, relative);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    throw new Error(`Path escapes identity root: ${relative}`);
+  }
+  return resolved;
+}
+
+async function readJson(file: string): Promise<Record<string, unknown>> {
+  const parsed: unknown = JSON.parse(await fs.readFile(file, "utf8"));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Expected JSON object in ${file}`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+export class IdentityCatalog {
+  constructor(private readonly root = config.identityCatalogPath) {}
+
+  async list(): Promise<Array<{ id: string; name: string; version: string; description?: string }>> {
+    const base = path.join(this.root, "identities");
+    await fs.mkdir(base, { recursive: true });
+    const entries = await fs.readdir(base, { withFileTypes: true });
+    const result = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try {
+        const identity = await this.resolve(entry.name);
+        result.push({
+          id: identity.manifest.id,
+          name: identity.manifest.name,
+          version: identity.manifest.version,
+          description: identity.manifest.description
+        });
+      } catch {
+        // Invalid identities are excluded from the listing; validate endpoint reports details.
+      }
+    }
+    return result;
+  }
+
+  async resolve(id: string): Promise<ResolvedIdentity> {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) throw new Error("Invalid identity id");
+    const root = path.resolve(this.root, "identities", id);
+    const raw = yaml.load(await fs.readFile(path.join(root, "identity.yaml"), "utf8"));
+    const manifest = ManifestSchema.parse(raw) as IdentityManifest;
+    if (manifest.id !== id) throw new Error(`Manifest id '${manifest.id}' does not match directory '${id}'`);
+
+    const instructions = await fs.readFile(safeChild(root, manifest.files.instructions), "utf8");
+    const opencodeConfig = await readJson(safeChild(root, manifest.files.opencode));
+
+    let repositories: RepositorySpec[] = manifest.repositories ?? [];
+    const repositoriesFile = path.join(root, "repositories.yaml");
+    try {
+      const repoDoc = yaml.load(await fs.readFile(repositoriesFile, "utf8")) as { repositories?: unknown };
+      if (repoDoc && Array.isArray(repoDoc.repositories)) {
+        repositories = z.array(RepositorySchema).parse(repoDoc.repositories);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+
+    const skills: Array<{ name: string; source: string }> = [];
+    for (const skillName of manifest.skills ?? []) {
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(skillName)) throw new Error(`Invalid skill name: ${skillName}`);
+      const source = safeChild(root, path.join("skills", skillName));
+      const skillFile = path.join(source, "SKILL.md");
+      await fs.access(skillFile);
+      skills.push({ name: skillName, source });
+    }
+
+    for (const repo of repositories) {
+      if (path.isAbsolute(repo.destination) || repo.destination.split(/[\\/]/).includes("..")) {
+        throw new Error(`Unsafe repository destination: ${repo.destination}`);
+      }
+    }
+
+    const fingerprint = crypto.createHash("sha256")
+      .update(JSON.stringify({ manifest, instructions, opencodeConfig, repositories, skills: skills.map(s => s.name) }))
+      .digest("hex");
+
+    return { manifest, root, instructions, opencodeConfig, repositories, skills, fingerprint };
+  }
+}

@@ -1,0 +1,14 @@
+export interface BindMount { source: string; target: string; readOnly?: boolean; }
+export interface CreateContainerSpec {
+  name: string; image: string; env: Record<string, string>; mounts: BindMount[];
+  command?: string[]; memory?: string; nanoCpus?: number; network?: string;
+}
+export interface ContainerRuntime {
+  create(spec: CreateContainerSpec): Promise<string>;
+  start(id: string): Promise<void>;
+  stop(id: string): Promise<void>;
+  remove(id: string): Promise<void>;
+  status(id: string): Promise<string>;
+  logs(id: string, tail?: number): Promise<string>;
+  endpointFor(id: string, port: number): Promise<string>;
+}
