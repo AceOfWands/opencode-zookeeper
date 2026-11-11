@@ -508,8 +508,8 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
       </section>
 
       <section className={sectionClass}>
-        <div className="mb-4"><h2 className="font-semibold">Working directory</h2><p className="mt-1 text-sm text-slate-400">Set the identity's intended starting folder inside an instance.</p></div>
-        <label className="block max-w-xl text-sm">Directory path<input value={draft.workingDirectory} onChange={event => setField("workingDirectory", event.currentTarget.value)} className={inputClass} placeholder="/workspace" /><span className="mt-1 block text-xs text-slate-400">For example, /workspace. This value is saved with the identity but is not yet applied when creating an instance.</span></label>
+        <div className="mb-4"><h2 className="font-semibold">Working directory</h2><p className="mt-1 text-sm text-slate-400">OpenCode starts in this directory when the instance launches.</p></div>
+        <label className="block max-w-xl text-sm">Directory path<input value={draft.workingDirectory} onChange={event => setField("workingDirectory", event.currentTarget.value)} className={inputClass} placeholder="/workspace" /><span className="mt-1 block text-xs text-slate-400">Use an absolute path inside the agent container, such as /workspace or /workspace/my-repo.</span></label>
       </section>
 
       <section className={sectionClass}>

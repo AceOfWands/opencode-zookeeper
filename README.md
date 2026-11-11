@@ -96,6 +96,8 @@ autonomy:
     non-disruptive update for the human. If not, do not send anything.
 ```
 
+`runtime.working_directory` is the absolute directory inside the agent container from which the OpenCode server is launched. It defaults to `/workspace`.
+
 SSH keys are never stored in the identity catalog. `key_ref` resolves to a file under `SSH_SECRETS_DIR` (default `/run/secrets/ssh`). For SSH-style Git URLs, the provisioner uses the key for cloning. If `ssh.mount_runtime: true`, the same key is additionally mounted read-only into the agent container. A read-only mount does not prevent reading or exfiltration: use a dedicated, read-only deploy key and strict egress controls. Configure known_hosts in the orchestrator environment; host key checking is strict.
 
 `repositories.yaml` is optional and overrides the manifest's repository list:

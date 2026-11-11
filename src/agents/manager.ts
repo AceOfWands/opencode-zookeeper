@@ -80,6 +80,7 @@ export class AgentManager {
       image: config.AGENT_IMAGE,
       env,
       mounts,
+      workingDirectory: identity.manifest.runtime?.working_directory ?? "/workspace",
       command: ["sh", "-lc", `opencode serve --hostname 0.0.0.0 --port ${config.OPENCODE_PORT}`]
     });
     this.registry.update(id, { containerId, status: "starting" });

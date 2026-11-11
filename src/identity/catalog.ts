@@ -26,7 +26,12 @@ const ManifestSchema = z.object({
   }).optional(),
   repositories: z.array(RepositorySchema).optional(),
   skills: z.array(z.string()).optional(),
-  runtime: z.object({ working_directory: z.string().optional() }).optional(),
+  runtime: z.object({
+    working_directory: z.string().trim().min(1).max(512)
+      .refine(value => value.startsWith("/") && !value.split("/").includes("..") && !value.includes("\0"),
+        "Working directory must be an absolute container path without '..'")
+      .optional()
+  }).optional(),
   autonomy: z.object({
     enabled: z.boolean().optional(),
     interval_seconds: z.number().int().positive().optional(),

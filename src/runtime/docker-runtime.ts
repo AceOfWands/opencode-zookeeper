@@ -15,7 +15,7 @@ export class DockerRuntime implements ContainerRuntime {
     const binds = spec.mounts.map((m: BindMount) => `${m.source}:${m.target}${m.readOnly ? ":ro" : ""}`);
     const container = await this.docker.createContainer({
       Image: spec.image, name: spec.name, Env: Object.entries(spec.env).map(([k,v]) => `${k}=${v}`),
-      Cmd: spec.command, WorkingDir: "/workspace",
+      Cmd: spec.command, WorkingDir: spec.workingDirectory ?? "/workspace",
       HostConfig: {
         Binds: binds, Memory: bytes(spec.memory ?? config.AGENT_MEMORY_LIMIT),
         NanoCpus: spec.nanoCpus ?? config.AGENT_NANO_CPUS, NetworkMode: spec.network ?? config.CONTAINER_NETWORK ?? "bridge",

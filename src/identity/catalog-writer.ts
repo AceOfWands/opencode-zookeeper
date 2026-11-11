@@ -29,7 +29,12 @@ const PayloadSchema = z.object({
     name: IdSchema,
     content: z.string().min(1).max(100_000)
   }).strict()).max(30).default([]),
-  runtime: z.object({ working_directory: z.string().max(512).optional() }).optional(),
+  runtime: z.object({
+    working_directory: z.string().trim().min(1).max(512)
+      .refine(value => value.startsWith("/") && !value.split("/").includes("..") && !value.includes("\0"),
+        "Working directory must be an absolute container path without '..'")
+      .optional()
+  }).optional(),
   autonomy: z.object({
     enabled: z.boolean().optional(),
     interval_seconds: z.number().int().positive().max(2_592_000).optional(),

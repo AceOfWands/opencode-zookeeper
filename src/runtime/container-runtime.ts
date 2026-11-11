@@ -1,7 +1,7 @@
 export interface BindMount { source: string; target: string; readOnly?: boolean; }
 export interface CreateContainerSpec {
   name: string; image: string; env: Record<string, string>; mounts: BindMount[];
-  command?: string[]; memory?: string; nanoCpus?: number; network?: string;
+  command?: string[]; workingDirectory?: string; memory?: string; nanoCpus?: number; network?: string;
 }
 export interface ContainerRuntime {
   create(spec: CreateContainerSpec): Promise<string>;
