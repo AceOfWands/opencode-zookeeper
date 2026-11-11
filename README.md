@@ -21,7 +21,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 
 ## Quick start (Docker)
 
-1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`.
+1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`. Enable Interactivity & Shortcuts and register the `/identities` and `/agent-create` slash commands; with Socket Mode, no public request URL is needed.
 2. Configure bot scopes: `chat:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `users:read`, `app_mentions:read`. Subscribe to `message.channels` and `message.groups`. Reinstall the app after changing scopes.
 3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID, provider credentials, a strong `OPENCODE_SERVER_PASSWORD` and a random `ADMIN_PASSWORD` (at least 24 characters).
 4. Add an identity under `identity-catalog/identities/`.
@@ -40,6 +40,8 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
      -d '{"identityId":"software-architect","displayName":"Alex"}'
    ```
 8. The orchestrator creates a private Slack channel, invites the configured owner (the bot is already a member), provisions the workspace, starts OpenCode and creates a session. Message the agent in that channel.
+
+The configured Slack owner can use `/identities` to list valid identity IDs, then create an instance with `/agent-create <identity-id> <agent name>`. For example: `/agent-create software-architect Alex`. The command replies privately with the new agent's Slack channel.
 
 ### Podman
 
@@ -134,6 +136,8 @@ The OpenCode API is version-sensitive. This implementation uses `/global/health`
 ## Slack behavior
 
 Incoming messages in mapped private channels are routed to the corresponding OpenCode session. Bot messages and message edits are ignored. Outgoing responses are posted back into the same channel. Each channel maps to one agent instance; agents do not communicate with one another.
+
+The `/identities` and `/agent-create` management commands are restricted to `SLACK_OWNER_USER_ID`.
 
 ## Autonomy
 

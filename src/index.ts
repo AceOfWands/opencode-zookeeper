@@ -16,10 +16,10 @@ const catalog = new IdentityCatalog();
 const registry = new AgentRegistry();
 const runtime = new DockerRuntime();
 let manager!: AgentManager;
-const slack = new SlackGateway(registry, async (instanceId, text, channelId) => {
+const slack = new SlackGateway(registry, catalog, async (instanceId, text, channelId) => {
   const response = await manager.sendMessage(instanceId, text);
   await slack.postMessage(channelId, response);
-});
+}, (identityId, displayName) => manager.create(identityId, displayName));
 manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, slack);
 
 await slack.start();
