@@ -9,6 +9,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 - One container + OpenCode server + persistent workspace/state volume per instance.
 - Identity profiles are versioned filesystem templates; running instances pin a snapshot.
 - SQLite stores identity/instance/runtime/channel metadata only. It does not store Slack messages or conversation transcripts.
+- Managed container lifecycle events update each agent's persisted status; the status is reconciled with the runtime when the event stream connects or reconnects.
 - OpenCode stores its own sessions under the persistent per-instance data directory.
 
 ## Requirements

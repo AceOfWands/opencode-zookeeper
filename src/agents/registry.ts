@@ -32,6 +32,12 @@ export class AgentRegistry {
     db.prepare(`UPDATE agent_instances SET ${columns.join(", ")} WHERE id = ?`).run(...values);
   }
 
+  updateContainerStatus(containerId: string, status: string): boolean {
+    const result = db.prepare(`UPDATE agent_instances SET status = ?, updated_at = ?
+      WHERE container_id = ? AND status != ?`).run(status, new Date().toISOString(), containerId, status);
+    return result.changes > 0;
+  }
+
   get(id: string): AgentInstance | undefined {
     const row = db.prepare("SELECT * FROM agent_instances WHERE id = ?").get(id) as Record<string, unknown> | undefined;
     return row ? this.map(row) : undefined;

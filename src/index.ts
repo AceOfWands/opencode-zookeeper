@@ -28,12 +28,18 @@ await server.listen({ port: config.PORT, host: "0.0.0.0" });
 logger.info({ port: config.PORT, runtime: config.CONTAINER_RUNTIME }, "Orchestrator HTTP API listening");
 
 await manager.recover();
+const stopWatchingContainerEvents = runtime.watchEvents(update => {
+  if (registry.updateContainerStatus(update.containerId, update.status)) {
+    logger.info({ containerId: update.containerId, status: update.status }, "Updated agent status from Docker event");
+  }
+}, () => manager.reconcileContainerStatuses());
 const scheduler = new AgentScheduler(manager, registry, catalog, slack);
 scheduler.start();
 
 async function shutdown(signal: string) {
   logger.info({ signal }, "Shutting down orchestrator");
   scheduler.stop();
+  stopWatchingContainerEvents();
   await server.close();
   closeDatabase();
   process.exit(0);

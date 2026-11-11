@@ -3,6 +3,10 @@ export interface CreateContainerSpec {
   name: string; image: string; env: Record<string, string>; mounts: BindMount[];
   command?: string[]; workingDirectory?: string; memory?: string; nanoCpus?: number; network?: string;
 }
+export interface ContainerStatusUpdate {
+  containerId: string;
+  status: "running" | "stopped" | "error" | "paused";
+}
 export interface ContainerRuntime {
   create(spec: CreateContainerSpec): Promise<string>;
   start(id: string): Promise<void>;
@@ -11,4 +15,5 @@ export interface ContainerRuntime {
   status(id: string): Promise<string>;
   logs(id: string, tail?: number): Promise<string>;
   endpointFor(id: string, port: number): Promise<string>;
+  watchEvents(onStatus: (update: ContainerStatusUpdate) => void, onConnected?: () => Promise<void>): () => void;
 }

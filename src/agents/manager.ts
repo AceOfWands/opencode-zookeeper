@@ -173,6 +173,31 @@ export class AgentManager {
     }
   }
 
+  async reconcileContainerStatuses(): Promise<void> {
+    for (const instance of this.registry.list()) {
+      if (!instance.containerId) continue;
+      try {
+        const runtimeStatus = await this.runtime.status(instance.containerId);
+        const status = runtimeStatus === "running" ? "running"
+          : runtimeStatus === "paused" ? "paused"
+          : runtimeStatus === "created" || runtimeStatus === "restarting" ? "starting"
+          : runtimeStatus === "exited" || runtimeStatus === "dead" || runtimeStatus === "removing" ? "stopped"
+          : undefined;
+        if (status && this.registry.updateContainerStatus(instance.containerId, status)) {
+          logger.info({ instanceId: instance.id, containerId: instance.containerId, status }, "Reconciled agent container status");
+        }
+      } catch (error) {
+        if ((error as { statusCode?: number }).statusCode === 404) {
+          if (this.registry.updateContainerStatus(instance.containerId, "stopped")) {
+            logger.info({ instanceId: instance.id, containerId: instance.containerId }, "Marked missing agent container as stopped");
+          }
+        } else {
+          logger.warn({ error, instanceId: instance.id, containerId: instance.containerId }, "Could not inspect agent container status");
+        }
+      }
+    }
+  }
+
   get(id: string): AgentInstance | undefined { return this.registry.get(id); }
   list(): AgentInstance[] { return this.registry.list(); }
   identity(id: string): Promise<ResolvedIdentity> { return this.catalog.resolve(id); }
