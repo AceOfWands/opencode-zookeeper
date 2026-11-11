@@ -10,6 +10,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 - Identity profiles are versioned filesystem templates; running instances pin a snapshot.
 - SQLite stores identity/instance/runtime/channel metadata only. It does not store Slack messages or conversation transcripts.
 - Managed container lifecycle events update each agent's persisted status; the status is reconciled with the runtime when the event stream connects or reconnects.
+- `AGENT_IDLE_TIMEOUT_SECONDS` stops idle containers after the configured inactivity period and lets user or scheduled interactions wake them again; `0` disables this behavior.
 - OpenCode stores its own sessions under the persistent per-instance data directory.
 
 ## Requirements
@@ -143,6 +144,8 @@ The `/identities` and `/agent-create` management commands are restricted to `SLA
 ## Autonomy
 
 An identity can opt into a scheduler via `autonomy.enabled`. On each interval, the scheduler asks OpenCode to decide whether there is a useful proactive message. It sends a message only if OpenCode returns a `PROACTIVE:` line followed by non-empty text. This is a simple baseline, not a guaranteed reliable planning system. Tune intervals and budgets carefully; the scheduler can incur model costs.
+
+The default `AGENT_IDLE_TIMEOUT_SECONDS=1800` stops an agent after 30 minutes without user or scheduled interaction. The idle monitor checks at most every 30 seconds, so stopping can happen shortly after the threshold. When an idle-stopped agent's next scheduled check becomes due, it is started before the check runs. User messages also wake idle-stopped agents. Manually stopped agents are not woken automatically. Set the value to `0` to keep containers running indefinitely.
 
 ## Security notes
 

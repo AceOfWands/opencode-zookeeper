@@ -11,9 +11,22 @@ import type { ContainerRuntime, BindMount } from "../runtime/container-runtime.j
 import { OpenCodeClient } from "../opencode/client.js";
 import type { SlackGateway } from "../slack/gateway.js";
 
-interface InstanceState { sessionId?: string; identityFingerprint: string }
+interface InstanceState {
+  sessionId?: string;
+  identityFingerprint: string;
+  lastAutonomyAt?: number;
+  lastInteractionAt?: number;
+}
+
+function isNotFound(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === 404;
+}
 
 export class AgentManager {
+  private activeInteractions = new Map<string, number>();
+  private idleStops = new Map<string, Promise<void>>();
+  private resumeOperations = new Map<string, Promise<void>>();
+
   constructor(
     private readonly catalog: IdentityCatalog,
     private readonly provisioner: IdentityProvisioner,
@@ -94,9 +107,10 @@ export class AgentManager {
     if (!state.sessionId) {
       const session = await client.createSession(`${identity.manifest.name} - ${id.slice(0, 8)}`);
       state.sessionId = session.id;
-      state.identityFingerprint = identity.fingerprint;
-      await fs.writeFile(this.stateFile(id), JSON.stringify(state, null, 2), { mode: 0o600 });
     }
+    state.identityFingerprint = identity.fingerprint;
+    state.lastInteractionAt = Date.now();
+    await fs.writeFile(this.stateFile(id), JSON.stringify(state, null, 2), { mode: 0o600 });
     this.registry.update(id, { opencodeUrl: endpoint, status: "running" });
   }
 
@@ -110,18 +124,55 @@ export class AgentManager {
   }
 
   async sendMessage(id: string, text: string): Promise<string> {
-    const instance = this.registry.get(id);
-    if (!instance?.containerId || !instance.opencodeUrl) throw new Error("Agent is not running");
-    const state = JSON.parse(await fs.readFile(this.stateFile(id), "utf8")) as InstanceState;
-    if (!state.sessionId) throw new Error("OpenCode session state is missing");
-    const client = new OpenCodeClient(instance.opencodeUrl, config.OPENCODE_SERVER_PASSWORD);
-    const message = await client.prompt(state.sessionId, text);
-    return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
+    const count = this.activeInteractions.get(id) ?? 0;
+    this.activeInteractions.set(id, count + 1);
+    try {
+      const idleStop = this.idleStops.get(id);
+      if (idleStop) await idleStop;
+      let instance = this.registry.get(id);
+      if (!instance) throw new Error("Agent not found");
+      if (instance.status === "idle") {
+        await this.ensureRunning(id);
+        instance = this.registry.get(id);
+      }
+      if (!instance?.containerId || !instance.opencodeUrl || instance.status !== "running") {
+        throw new Error("Agent is not running");
+      }
+      const statePath = this.stateFile(id);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      if (!state.sessionId) throw new Error("OpenCode session state is missing");
+      const saveInteractionTime = async () => {
+        state.lastInteractionAt = Date.now();
+        await fs.writeFile(statePath, JSON.stringify(state, null, 2), { mode: 0o600 });
+      };
+      await saveInteractionTime();
+      const client = new OpenCodeClient(instance.opencodeUrl, config.OPENCODE_SERVER_PASSWORD);
+      const message = await client.prompt(state.sessionId, text);
+      await saveInteractionTime();
+      return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
+    } finally {
+      const remaining = (this.activeInteractions.get(id) ?? 1) - 1;
+      if (remaining > 0) this.activeInteractions.set(id, remaining);
+      else this.activeInteractions.delete(id);
+    }
   }
 
   async start(id: string): Promise<void> {
-    const instance = this.registry.get(id);
+    let instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
+    if (instance.containerId) {
+      let runtimeStatus: string | undefined;
+      try { runtimeStatus = await this.runtime.status(instance.containerId); }
+      catch (error) { if (!isNotFound(error)) throw error; }
+      if (runtimeStatus === "running" && instance.opencodeUrl) {
+        this.registry.update(id, { status: "running" });
+        return;
+      }
+      try { await this.runtime.remove(instance.containerId); }
+      catch (error) { if (!isNotFound(error)) throw error; }
+      this.registry.update(id, { status: "stopped", containerId: undefined, opencodeUrl: undefined });
+      instance = this.registry.get(id)!;
+    }
     const root = path.join(config.instanceRoot, id);
     const snapshot = JSON.parse(await fs.readFile(path.join(root, "identity-snapshot.json"), "utf8")) as {
       manifest: ResolvedIdentity["manifest"]; fingerprint: string;
@@ -144,11 +195,51 @@ export class AgentManager {
     this.registry.update(id, { status: "stopped", opencodeUrl: undefined });
   }
 
+  isProcessingInteraction(id: string): boolean {
+    return (this.activeInteractions.get(id) ?? 0) > 0;
+  }
+
+  async stopForIdle(id: string): Promise<void> {
+    const pending = this.idleStops.get(id);
+    if (pending) return pending;
+    if (this.isProcessingInteraction(id)) return;
+    const instance = this.registry.get(id);
+    if (!instance || instance.status !== "running") return;
+    const operation = (async () => {
+      if (this.isProcessingInteraction(id)) return;
+      const current = this.registry.get(id);
+      if (!current || current.status !== "running") return;
+      if (current.containerId) await this.runtime.stop(current.containerId);
+      this.registry.update(id, { status: "idle", opencodeUrl: undefined });
+      logger.info({ instanceId: id, containerId: current.containerId }, "Stopped idle agent container");
+    })();
+    this.idleStops.set(id, operation);
+    try { await operation; }
+    finally { if (this.idleStops.get(id) === operation) this.idleStops.delete(id); }
+  }
+
+  async ensureRunning(id: string): Promise<void> {
+    const pending = this.resumeOperations.get(id);
+    if (pending) return pending;
+    const idleStop = this.idleStops.get(id);
+    if (idleStop) await idleStop;
+    const instance = this.registry.get(id);
+    if (!instance) throw new Error("Agent not found");
+    if (instance.status === "running" && instance.containerId && instance.opencodeUrl) return;
+    if (instance.status !== "idle") throw new Error(`Agent cannot be resumed from status '${instance.status}'`);
+    const operation = this.restart(id);
+    this.resumeOperations.set(id, operation);
+    try { await operation; }
+    finally { if (this.resumeOperations.get(id) === operation) this.resumeOperations.delete(id); }
+  }
+
   async restart(id: string): Promise<void> {
-    await this.stop(id);
-    const instance = this.registry.get(id)!;
-    if (instance.containerId) await this.runtime.remove(instance.containerId);
-    this.registry.update(id, { containerId: undefined });
+    const instance = this.registry.get(id);
+    if (!instance) throw new Error("Agent not found");
+    if (instance.containerId) {
+      try { await this.runtime.stop(instance.containerId); }
+      catch (error) { if (!isNotFound(error)) throw error; }
+    }
     await this.start(id);
   }
 

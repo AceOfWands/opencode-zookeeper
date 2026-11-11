@@ -1,0 +1,123 @@
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentInstance, ResolvedIdentity } from "../src/types.js";
+import type { AgentManager } from "../src/agents/manager.js";
+import type { AgentRegistry } from "../src/agents/registry.js";
+import type { IdentityCatalog } from "../src/identity/catalog.js";
+import type { SlackGateway } from "../src/slack/gateway.js";
+
+const { configMock } = vi.hoisted(() => ({
+  configMock: {
+    LOG_LEVEL: "silent",
+    autonomyEnabled: false,
+    AGENT_IDLE_TIMEOUT_SECONDS: 0,
+    AUTONOMY_TICK_MS: 60_000,
+    instanceRoot: ""
+  }
+}));
+
+vi.mock("../src/config.js", () => ({ config: configMock }));
+vi.mock("../src/opencode/client.js", () => ({
+  OpenCodeClient: class {
+    async prompt() { return { parts: [{ type: "text", text: "SILENT" }] }; }
+    static extractText() { return "SILENT"; }
+  }
+}));
+
+import { AgentScheduler } from "../src/scheduler.js";
+
+const schedulers: AgentScheduler[] = [];
+const tempRoots: string[] = [];
+
+afterEach(async () => {
+  for (const scheduler of schedulers.splice(0)) scheduler.stop();
+  for (const root of tempRoots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+async function setup(status: string, lastInteractionAt: number, lastAutonomyAt = 0) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-idle-scheduler-"));
+  tempRoots.push(root);
+  configMock.instanceRoot = root;
+  const instanceId = "test-agent";
+  await mkdir(path.join(root, instanceId), { recursive: true });
+  await writeFile(path.join(root, instanceId, "instance-state.json"), JSON.stringify({
+    sessionId: "session-test",
+    identityFingerprint: "fingerprint",
+    lastInteractionAt,
+    lastAutonomyAt
+  }));
+  const instance: AgentInstance = {
+    id: instanceId,
+    identityId: "test-identity",
+    identityVersion: "1.0.0",
+    displayName: "Test Agent",
+    status,
+    containerId: "container-test",
+    containerName: "agent-test",
+    slackChannelId: "channel-test",
+    createdAt: new Date().toISOString()
+  };
+  const manager: Pick<AgentManager, "isProcessingInteraction" | "stopForIdle" | "ensureRunning"> = {
+    isProcessingInteraction: vi.fn(() => false),
+    stopForIdle: vi.fn(async () => {}),
+    ensureRunning: vi.fn(async () => {
+      instance.status = "running";
+      instance.opencodeUrl = "http://opencode";
+    })
+  };
+  const registry: Pick<AgentRegistry, "list" | "get"> = {
+    list: () => [instance],
+    get: id => id === instanceId ? instance : undefined
+  };
+  const identity: ResolvedIdentity = {
+    manifest: {
+      id: "test-identity",
+      name: "Test Identity",
+      version: "1.0.0",
+      files: { instructions: "AGENTS.md", opencode: "opencode.json" },
+      autonomy: { enabled: true, interval_seconds: 1 }
+    },
+    root,
+    instructions: "",
+    opencodeConfig: {},
+    repositories: [],
+    skills: [],
+    fingerprint: "fingerprint"
+  };
+  const catalog: Pick<IdentityCatalog, "resolve"> = {
+    resolve: async () => identity
+  };
+  const slack: Pick<SlackGateway, "postMessage"> = { postMessage: vi.fn(async () => {}) };
+  const scheduler = new AgentScheduler(manager, registry, catalog, slack);
+  schedulers.push(scheduler);
+  return { manager, instance, scheduler, statePath: path.join(root, instanceId, "instance-state.json") };
+}
+
+describe("AgentScheduler idle handling", () => {
+  it("stops a running container after the configured inactivity period", async () => {
+    configMock.autonomyEnabled = false;
+    configMock.AGENT_IDLE_TIMEOUT_SECONDS = 1;
+    const { manager, scheduler, instance } = await setup("running", Date.now() - 2_000);
+
+    scheduler.start();
+
+    await vi.waitFor(() => expect(manager.stopForIdle).toHaveBeenCalledWith(instance.id));
+  });
+
+  it("wakes an idle container when its scheduled autonomy check is due", async () => {
+    configMock.autonomyEnabled = true;
+    configMock.AGENT_IDLE_TIMEOUT_SECONDS = 1_800;
+    const { manager, scheduler, instance, statePath } = await setup("idle", Date.now() - 10_000);
+
+    scheduler.start();
+
+    await vi.waitFor(async () => {
+      expect(manager.ensureRunning).toHaveBeenCalledWith(instance.id);
+      const state = JSON.parse(await readFile(statePath, "utf8")) as { lastAutonomyAt?: number; lastInteractionAt?: number };
+      expect(state.lastAutonomyAt).toBeGreaterThan(0);
+      expect(state.lastInteractionAt).toBeGreaterThan(0);
+    });
+  });
+});

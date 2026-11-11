@@ -20,6 +20,7 @@ const EnvSchema = z.object({
   AGENT_NANO_CPUS: z.coerce.number().int().positive().default(2_000_000_000),
   AUTONOMY_TICK_MS: z.coerce.number().int().positive().default(60_000),
   AUTONOMY_ENABLED: z.string().default("true"),
+  AGENT_IDLE_TIMEOUT_SECONDS: z.coerce.number().int().nonnegative().max(2_592_000).default(1_800),
   SLACK_BOT_TOKEN: z.string().optional(),
   SLACK_APP_TOKEN: z.string().optional(),
   SLACK_SIGNING_SECRET: z.string().optional(),

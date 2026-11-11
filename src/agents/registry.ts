@@ -34,7 +34,8 @@ export class AgentRegistry {
 
   updateContainerStatus(containerId: string, status: string): boolean {
     const result = db.prepare(`UPDATE agent_instances SET status = ?, updated_at = ?
-      WHERE container_id = ? AND status != ?`).run(status, new Date().toISOString(), containerId, status);
+      WHERE container_id = ? AND status != ? AND NOT (status = 'idle' AND ? != 'running')`)
+      .run(status, new Date().toISOString(), containerId, status, status);
     return result.changes > 0;
   }
 
