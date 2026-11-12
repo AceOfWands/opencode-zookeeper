@@ -7,6 +7,16 @@ interface IdentitySummary {
   description?: string;
 }
 
+interface AgentStatus {
+  id: string;
+  identityId: string;
+  identityVersion: string;
+  displayName: string;
+  status: string;
+  containerName: string;
+  createdAt: string;
+}
+
 interface Repository {
   url: string;
   branch: string;
@@ -115,8 +125,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function agentStatusClass(status: string): string {
+  if (status === "running") return "border-emerald-800 bg-emerald-950/50 text-emerald-300";
+  if (status === "idle") return "border-sky-800 bg-sky-950/50 text-sky-300";
+  if (status === "starting" || status === "provisioning" || status === "paused") {
+    return "border-amber-800 bg-amber-950/50 text-amber-300";
+  }
+  if (status === "error") return "border-rose-800 bg-rose-950/50 text-rose-300";
+  return "border-slate-700 bg-slate-800/70 text-slate-300";
+}
+
 export default function App() {
   const [identities, setIdentities] = useState<IdentitySummary[]>([]);
+  const [agents, setAgents] = useState<AgentStatus[]>([]);
+  const [agentsCheckedAt, setAgentsCheckedAt] = useState<Date | null>(null);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [original, setOriginal] = useState<EditableIdentity | null>(null);
@@ -125,6 +148,8 @@ export default function App() {
   const [notice, setNotice] = useState<{ message: string; kind: "success" | "error" } | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const tokenRef = useRef(sessionStorage.getItem("identityCatalogToken") ?? "");
+  const [authenticated, setAuthenticated] = useState(Boolean(tokenRef.current));
+  const agentsRefreshInFlight = useRef(false);
   const tokenDialog = useRef<HTMLDialogElement>(null);
 
   const showTokenDialog = () => {
@@ -149,7 +174,7 @@ export default function App() {
     if (response.status === 401) {
       sessionStorage.removeItem("identityCatalogToken");
       tokenRef.current = "";
-      showTokenDialog();
+      setAuthenticated(false);
       throw new Error("Authentication required");
     }
     if (!response.ok) {
@@ -163,6 +188,20 @@ export default function App() {
 
   const refreshList = async () => {
     setIdentities(await api<IdentitySummary[]>("/api/identities"));
+  };
+
+  const refreshAgents = async () => {
+    if (agentsRefreshInFlight.current || !tokenRef.current) return;
+    agentsRefreshInFlight.current = true;
+    try {
+      setAgents(await api<AgentStatus[]>("/agents"));
+      setAgentsCheckedAt(new Date());
+      setAgentsError(null);
+    } catch (error) {
+      setAgentsError(errorMessage(error));
+    } finally {
+      agentsRefreshInFlight.current = false;
+    }
   };
 
   const loadIdentity = async (id: string) => {
@@ -180,12 +219,15 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!tokenRef.current) {
+    if (!authenticated) {
       showTokenDialog();
       return;
     }
-    void refreshList().catch(() => showTokenDialog());
-  }, []);
+    void refreshList().catch(error => setNotice({ message: errorMessage(error), kind: "error" }));
+    void refreshAgents();
+    const interval = window.setInterval(() => void refreshAgents(), 5000);
+    return () => window.clearInterval(interval);
+  }, [authenticated]);
 
   const visibleIdentities = identities.filter(identity =>
     `${identity.name} ${identity.id} ${identity.description ?? ""}`.toLowerCase().includes(search.toLowerCase())
@@ -315,13 +357,8 @@ export default function App() {
     tokenRef.current = tokenInput;
     sessionStorage.setItem("identityCatalogToken", tokenInput);
     tokenDialog.current?.close();
-    try {
-      await refreshList();
-      setTokenInput("");
-    } catch (error) {
-      setNotice({ message: errorMessage(error), kind: "error" });
-      showTokenDialog();
-    }
+    setAuthenticated(true);
+    setTokenInput("");
   };
 
   return (
@@ -383,6 +420,47 @@ export default function App() {
               {notice.message}
             </div>
           )}
+
+          <section aria-label="Live agent status" className={`${sectionClass} mb-6`}>
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-semibold">Live agent status</h2>
+                <p className="mt-1 text-sm text-slate-400">
+                  {agentsCheckedAt
+                    ? `Updated at ${agentsCheckedAt.toLocaleTimeString()} · refreshes every 5 seconds`
+                    : "Connecting to agent runtime..."}
+                </p>
+              </div>
+              <button type="button" onClick={() => void refreshAgents()} className={buttonClass}>Refresh</button>
+            </div>
+            {agentsError ? (
+              <p role="status" className="rounded-lg border border-rose-900 bg-rose-950/40 px-3 py-2 text-sm text-rose-200">
+                Could not refresh agent status: {agentsError}
+              </p>
+            ) : agents.length === 0 ? (
+              <p className="rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-4 text-sm text-slate-400">
+                {agentsCheckedAt ? "No agent instances found." : "Loading agent instances..."}
+              </p>
+            ) : (
+              <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {agents.map(agent => (
+                  <li key={agent.id} className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h3 className="truncate font-medium">{agent.displayName}</h3>
+                        <p className="mt-1 truncate text-xs text-slate-500">{agent.identityId} · v{agent.identityVersion}</p>
+                      </div>
+                      <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium capitalize ${agentStatusClass(agent.status)}`}>
+                        {agent.status}
+                      </span>
+                    </div>
+                    <p className="mt-3 truncate text-xs text-slate-400" title={agent.containerName}>{agent.containerName}</p>
+                    <p className="mt-1 text-xs text-slate-500">Created {new Date(agent.createdAt).toLocaleString()}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
           {!draft ? (
             <div className="rounded-2xl border border-dashed border-slate-700 p-12 text-center">

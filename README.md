@@ -123,6 +123,8 @@ The OpenCode API is version-sensitive. This implementation uses `/global/health`
 
 ## API
 
+The web console at `/` shows agent runtime statuses and refreshes them every five seconds.
+
 - `GET /health`
 - `GET /identities`
 - `GET /identities/:id`
