@@ -13,7 +13,7 @@ export class AgentScheduler {
   private busy = new Set<string>();
   constructor(
     private readonly manager: Pick<AgentManager, "isProcessingInteraction" | "stopForIdle" | "ensureRunning">,
-    private readonly registry: Pick<AgentRegistry, "list" | "get">,
+    private readonly registry: Pick<AgentRegistry, "list" | "get" | "getOpenCodePassword">,
     private readonly catalog: Pick<IdentityCatalog, "resolve">,
     private readonly slack: Pick<SlackGateway, "postMessage">
   ) {}
@@ -55,7 +55,7 @@ export class AgentScheduler {
               sessionId?: string; lastAutonomyAt?: number; lastInteractionAt?: number;
             };
             if (!currentState.sessionId) continue;
-            const client = new OpenCodeClient(active.opencodeUrl, config.OPENCODE_SERVER_PASSWORD);
+            const client = new OpenCodeClient(active.opencodeUrl, this.registry.getOpenCodePassword(instance.id));
             const prompt = `${autonomy?.initial_prompt ?? "Decide whether you have a useful proactive update. Stay silent if not."}\n\nIf and only if there is a useful message for the human, start your response with PROACTIVE: followed by the message. Otherwise respond exactly SILENT. Do not claim to have performed work you did not perform.`;
             currentState.lastAutonomyAt = Date.now();
             await fs.writeFile(statePath, JSON.stringify(currentState, null, 2), { mode: 0o600 });

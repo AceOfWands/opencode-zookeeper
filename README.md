@@ -7,8 +7,9 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 - One Slack App/bot shared by all agents.
 - One private Slack channel per agent instance.
 - One container + OpenCode server + persistent workspace/state volume per instance.
+- Each OpenCode server gets a unique cryptographically generated password, stored in the orchestrator's SQLite database.
 - Identity profiles are versioned filesystem templates; running instances pin a snapshot.
-- SQLite stores identity/instance/runtime/channel metadata only. It does not store Slack messages or conversation transcripts.
+- SQLite stores identity/instance/runtime/channel metadata and per-agent OpenCode authentication secrets. It does not store Slack messages or conversation transcripts.
 - Managed container lifecycle events update each agent's persisted status; the status is reconciled with the runtime when the event stream connects or reconnects.
 - `AGENT_IDLE_TIMEOUT_SECONDS` stops idle containers after the configured inactivity period and lets user or scheduled interactions wake them again; `0` disables this behavior.
 - OpenCode stores its own sessions under the persistent per-instance data directory.
@@ -25,7 +26,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 
 1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`. Enable Interactivity & Shortcuts and register the `/identities` and `/agent-create` slash commands; with Socket Mode, no public request URL is needed.
 2. Configure bot scopes: `chat:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `users:read`, `app_mentions:read`. Subscribe to `message.channels` and `message.groups`. Reinstall the app after changing scopes.
-3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID, provider credentials, a strong `OPENCODE_SERVER_PASSWORD` and a random `ADMIN_PASSWORD` (at least 24 characters).
+3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID, provider credentials and a random `ADMIN_PASSWORD` (at least 24 characters).
 4. Add an identity under `identity-catalog/identities/`.
 5. Set `HOST_INSTANCE_ROOT` and `HOST_SSH_SECRETS_DIR` in `.env` to absolute paths on the Docker/Podman host. This is essential: bind mount source paths are resolved by the host daemon, not by the orchestrator container. The defaults in `.env.example` are placeholders.
 6. Start:
@@ -43,7 +44,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
    ```
 8. The orchestrator creates a private Slack channel, invites the configured owner (the bot is already a member), provisions the workspace, starts OpenCode and creates a session. Message the agent in that channel.
 
-The configured Slack owner can use `/identities` to list valid identity IDs, then create an instance with `/agent-create <identity-id> <agent name>`. For example: `/agent-create software-architect Alex`. The command replies privately with the new agent's Slack channel.
+The configured Slack owner can use `/identities` to list valid identity IDs, then create an instance with `/agent-create <identity-id> <agent name>`. For example: `/agent-create software-architect Alex`. The command replies privately with the new agent's Slack channel. The orchestrator stores each agent's OpenCode server password in SQLite, so protect the database file and its backups accordingly.
 
 ### Podman
 
@@ -116,7 +117,7 @@ repositories:
 
 The default profile is intentionally restrictive. `bash` is denied, edits require approval and external directories are denied. Adjust permissions only for trusted identities. The example is validated as JSON by this app but must also be checked against the OpenCode schema for the pinned image version.
 
-OpenCode HTTP API is accessed internally from the orchestrator using `opencode serve`. It uses HTTP Basic authentication configured by `OPENCODE_SERVER_PASSWORD`. No OpenCode port is published on the host.
+OpenCode HTTP API is accessed internally from the orchestrator using `opencode serve`. Each agent uses a unique `OPENCODE_SERVER_PASSWORD` with HTTP Basic authentication. No OpenCode port is published on the host.
 
 The OpenCode API is version-sensitive. This implementation uses `/global/health`, `/session`, `/session/:id/message`, `/session/:id/prompt_async`, `/session/:id/message` and `/event`. Review `GET /doc` for the exact OpenAPI contract in the deployed image.
 

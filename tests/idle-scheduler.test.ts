@@ -67,9 +67,10 @@ async function setup(status: string, lastInteractionAt: number, lastAutonomyAt =
       instance.opencodeUrl = "http://opencode";
     })
   };
-  const registry: Pick<AgentRegistry, "list" | "get"> = {
+  const registry: Pick<AgentRegistry, "list" | "get" | "getOpenCodePassword"> = {
     list: () => [instance],
-    get: id => id === instanceId ? instance : undefined
+    get: id => id === instanceId ? instance : undefined,
+    getOpenCodePassword: () => "test-password"
   };
   const identity: ResolvedIdentity = {
     manifest: {

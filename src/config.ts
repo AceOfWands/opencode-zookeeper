@@ -14,7 +14,6 @@ const EnvSchema = z.object({
   DOCKER_SOCKET_PATH: z.string().default("/var/run/docker.sock"),
   AGENT_IMAGE: z.string().default("docker/sandbox-templates:opencode"),
   OPENCODE_PORT: z.coerce.number().int().positive().default(4096),
-  OPENCODE_SERVER_PASSWORD: z.string().min(16),
   CONTAINER_NETWORK: z.string().optional(),
   AGENT_MEMORY_LIMIT: z.string().default("2g"),
   AGENT_NANO_CPUS: z.coerce.number().int().positive().default(2_000_000_000),

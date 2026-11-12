@@ -7,7 +7,7 @@
 - availability of `sh`, `opencode`, `git` and CA certificates;
 - expected HOME and OpenCode data directories;
 - whether `opencode serve` can be used as the container command;
-- whether the image accepts the `OPENCODE_SERVER_PASSWORD` environment variable;
+- whether the image accepts the per-agent `OPENCODE_SERVER_PASSWORD` environment variable;
 - whether it can attach to a normal user-defined bridge network.
 
 If it is not compatible, build a dedicated agent image from an official OpenCode installation base and pin the OpenCode version. The orchestrator's `AGENT_IMAGE` is configurable.

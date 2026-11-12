@@ -31,12 +31,18 @@ CREATE TABLE IF NOT EXISTS agent_instances (
   state_path TEXT NOT NULL,
   slack_channel_id TEXT,
   opencode_url TEXT,
+  opencode_password TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   FOREIGN KEY(identity_id, identity_version) REFERENCES identities(id, version)
 );
 CREATE INDEX IF NOT EXISTS idx_instances_channel ON agent_instances(slack_channel_id);
 `);
+
+const instanceColumns = db.prepare("PRAGMA table_info(agent_instances)").all() as Array<{ name: string }>;
+if (!instanceColumns.some(column => column.name === "opencode_password")) {
+  db.exec("ALTER TABLE agent_instances ADD COLUMN opencode_password TEXT");
+}
 
 export function closeDatabase(): void {
   db.close();

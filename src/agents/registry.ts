@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { db } from "../db.js";
 import type { AgentInstance } from "../types.js";
 
@@ -17,6 +18,20 @@ export class AgentRegistry {
       (id,identity_id,identity_version,display_name,status,container_name,workspace_path,state_path,slack_channel_id,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(input.id, input.identityId, input.identityVersion, input.displayName,
       "provisioning", input.containerName, input.workspacePath, input.statePath, input.channelId ?? null, now, now);
+  }
+
+  getOpenCodePassword(id: string): string {
+    const selectPassword = db.prepare("SELECT opencode_password FROM agent_instances WHERE id = ?");
+    const row = selectPassword.get(id) as { opencode_password: string | null } | undefined;
+    if (!row) throw new Error("Agent not found");
+    if (row.opencode_password) return row.opencode_password;
+
+    const password = crypto.randomBytes(32).toString("base64url");
+    db.prepare("UPDATE agent_instances SET opencode_password = ? WHERE id = ? AND opencode_password IS NULL")
+      .run(password, id);
+    const saved = selectPassword.get(id) as { opencode_password: string | null } | undefined;
+    if (!saved?.opencode_password) throw new Error("Could not persist OpenCode password");
+    return saved.opencode_password;
   }
 
   update(id: string, fields: Partial<Pick<AgentInstance, "status" | "containerId" | "slackChannelId" | "opencodeUrl">>): void {

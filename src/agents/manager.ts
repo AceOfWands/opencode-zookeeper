@@ -82,7 +82,7 @@ export class AgentManager {
       mounts.push({ source: hostKeyPath, target: identity.manifest.ssh.mount_path ?? "/home/opencode/.ssh/id_ed25519", readOnly: true });
     }
     const env: Record<string, string> = {
-      OPENCODE_SERVER_PASSWORD: config.OPENCODE_SERVER_PASSWORD,
+      OPENCODE_SERVER_PASSWORD: this.registry.getOpenCodePassword(id),
       HOME: "/home/opencode"
     };
     if (config.OPENAI_API_KEY) env.OPENAI_API_KEY = config.OPENAI_API_KEY;
@@ -100,7 +100,7 @@ export class AgentManager {
     await this.runtime.start(containerId);
     // Container IP is resolved on the host-side Docker network by inspection below.
     const endpoint = await this.resolveContainerEndpoint(containerId);
-    const client = new OpenCodeClient(endpoint, config.OPENCODE_SERVER_PASSWORD);
+    const client = new OpenCodeClient(endpoint, this.registry.getOpenCodePassword(id));
     await client.waitForHealth();
     let state: InstanceState = { identityFingerprint: identity.fingerprint };
     try { state = JSON.parse(await fs.readFile(this.stateFile(id), "utf8")) as InstanceState; } catch { /* first start */ }
@@ -146,7 +146,7 @@ export class AgentManager {
         await fs.writeFile(statePath, JSON.stringify(state, null, 2), { mode: 0o600 });
       };
       await saveInteractionTime();
-      const client = new OpenCodeClient(instance.opencodeUrl, config.OPENCODE_SERVER_PASSWORD);
+      const client = new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id));
       const message = await client.prompt(state.sessionId, text);
       await saveInteractionTime();
       return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
