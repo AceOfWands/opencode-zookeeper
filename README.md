@@ -99,9 +99,13 @@ autonomy:
   initial_prompt: >
     Review the current context and decide whether there is a useful,
     non-disruptive update for the human. If not, do not send anything.
+environment:
+  OPENAI_API_KEY: identity-specific-key
 ```
 
 `runtime.working_directory` is the absolute directory inside the agent container from which the OpenCode server is launched. It defaults to `/workspace`.
+
+`environment` is an optional map of variable names to string values. These values are injected into containers created from the identity. Existing agent instances keep their identity snapshot; changes apply to new instances. Values are stored in plaintext in the identity catalog and instance snapshots, so restrict filesystem and admin-UI access and avoid using this for secrets unless that storage is acceptable. `HOME` and `OPENCODE_SERVER_PASSWORD` are reserved by the runtime.
 
 SSH keys are never stored in the identity catalog. `key_ref` resolves to a file under `SSH_SECRETS_DIR` (default `/run/secrets/ssh`). For SSH-style Git URLs, the provisioner uses the key for cloning. If `ssh.mount_runtime: true`, the same key is additionally mounted read-only into the agent container. A read-only mount does not prevent reading or exfiltration: use a dedicated, read-only deploy key and strict egress controls. Configure known_hosts in the orchestrator environment; host key checking is strict.
 

@@ -1,3 +1,5 @@
+import type { IdentityEnvironment } from "./identity/environment.js";
+
 export interface RepositorySpec {
   url: string;
   branch?: string;
@@ -10,6 +12,7 @@ export interface IdentityManifest {
   description?: string;
   version: string;
   files: { instructions: string; opencode: string };
+  environment?: IdentityEnvironment;
   ssh?: {
     key_ref: string;
     mount_path?: string;

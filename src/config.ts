@@ -25,9 +25,7 @@ const EnvSchema = z.object({
   SLACK_SIGNING_SECRET: z.string().optional(),
   SLACK_OWNER_USER_ID: z.string().optional(),
   SLACK_CHANNEL_PREFIX: z.string().default("agent"),
-  ADMIN_PASSWORD: z.string().min(24).optional(),
-  OPENAI_API_KEY: z.string().optional(),
-  ANTHROPIC_API_KEY: z.string().optional()
+  ADMIN_PASSWORD: z.string().min(24).optional()
 });
 
 const parsed = EnvSchema.safeParse(process.env);

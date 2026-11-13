@@ -25,6 +25,11 @@ The UI manages identity catalog definitions only:
 It does not manage running agent instances. Existing provisioned instances retain their
 identity snapshot and workspace contents.
 
+Identity-specific container environment variables are edited as key/value rows in the
+identity editor and saved in `identity.yaml`. They are injected when future instances
+start. Values are stored in plaintext
+in the catalog and instance snapshots; protect access accordingly.
+
 ## Build
 
 The React frontend lives in `frontend/` and is built with Vite into `frontend/dist/` as part

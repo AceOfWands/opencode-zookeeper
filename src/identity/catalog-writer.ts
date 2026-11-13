@@ -3,6 +3,7 @@ import path from "node:path";
 import yaml from "js-yaml";
 import { z } from "zod";
 import { config } from "../config.js";
+import { IdentityEnvironmentSchema } from "./environment.js";
 
 const IdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "ID must use lowercase letters, numbers and hyphens");
 const RepositorySchema = z.object({
@@ -18,6 +19,7 @@ const PayloadSchema = z.object({
   version: z.string().trim().min(1).max(64),
   instructions: z.string().max(200_000),
   opencodeConfig: z.record(z.string(), z.unknown()),
+  environment: IdentityEnvironmentSchema.default({}),
   ssh: z.object({
     key_ref: z.string().trim().min(1).max(255),
     mount_path: z.string().trim().max(512).optional(),
@@ -90,6 +92,7 @@ export class IdentityCatalogWriter {
       description: value.description || undefined,
       version: value.version,
       files: { instructions: "AGENTS.md", opencode: "opencode.json" },
+      ...(Object.keys(value.environment).length ? { environment: value.environment } : {}),
       ...(value.ssh ? { ssh: value.ssh } : {}),
       repositories: value.repositories.map(r => ({ url: r.url, ...(r.branch ? { branch: r.branch } : {}), destination: r.destination })),
       skills: value.skills.map(s => s.name),

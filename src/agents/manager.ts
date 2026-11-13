@@ -9,6 +9,7 @@ import { IdentityProvisioner } from "../identity/provisioner.js";
 import { AgentRegistry } from "./registry.js";
 import type { ContainerRuntime, BindMount } from "../runtime/container-runtime.js";
 import { OpenCodeClient } from "../opencode/client.js";
+import { createContainerEnvironment } from "./container-environment.js";
 import type { SlackGateway } from "../slack/gateway.js";
 
 interface InstanceState {
@@ -81,12 +82,10 @@ export class AgentManager {
       const hostKeyPath = toHostPath(prepared.sshKeyPath, config.sshSecretsDir, config.hostSshSecretsDir);
       mounts.push({ source: hostKeyPath, target: identity.manifest.ssh.mount_path ?? "/home/opencode/.ssh/id_ed25519", readOnly: true });
     }
-    const env: Record<string, string> = {
-      OPENCODE_SERVER_PASSWORD: this.registry.getOpenCodePassword(id),
-      HOME: "/home/opencode"
-    };
-    if (config.OPENAI_API_KEY) env.OPENAI_API_KEY = config.OPENAI_API_KEY;
-    if (config.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = config.ANTHROPIC_API_KEY;
+    const env = createContainerEnvironment(
+      this.registry.getOpenCodePassword(id),
+      identity.manifest.environment
+    );
 
     const containerId = await this.runtime.create({
       name: containerName,

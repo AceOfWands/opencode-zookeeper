@@ -28,6 +28,11 @@ interface Skill {
   content: string;
 }
 
+interface EnvironmentVariable {
+  key: string;
+  value: string;
+}
+
 interface EditableIdentity {
   id: string;
   name: string;
@@ -35,6 +40,7 @@ interface EditableIdentity {
   version: string;
   instructions: string;
   opencodeConfig: Record<string, unknown>;
+  environment: Record<string, string>;
   ssh?: {
     key_ref: string;
     mount_path?: string;
@@ -55,6 +61,7 @@ interface IdentityDraft {
   version: string;
   instructions: string;
   opencodeConfig: string;
+  environment: EnvironmentVariable[];
   sshKeyRef: string;
   sshMountPath: string;
   sshReadOnly: boolean;
@@ -74,6 +81,7 @@ interface IdentityPayload {
   version: string;
   instructions: string;
   opencodeConfig: Record<string, unknown>;
+  environment: Record<string, string>;
   repositories: Array<{ url: string; branch?: string; destination: string }>;
   skills: Skill[];
   runtime: { working_directory: string };
@@ -100,6 +108,7 @@ function createDraft(identity?: EditableIdentity): IdentityDraft {
     version: identity?.version ?? "1.0.0",
     instructions: identity?.instructions ?? "",
     opencodeConfig: JSON.stringify(identity?.opencodeConfig ?? {}, null, 2),
+    environment: Object.entries(identity?.environment ?? {}).map(([key, value]) => ({ key, value })),
     sshKeyRef: identity?.ssh?.key_ref ?? "",
     sshMountPath: identity?.ssh?.mount_path ?? "",
     sshReadOnly: identity?.ssh?.read_only !== false,
@@ -245,6 +254,7 @@ export default function App() {
       version: "1.0.0",
       instructions: "# Agent instructions\n\nDescribe the role, responsibilities and working principles of this agent.",
       opencodeConfig: {},
+      environment: {},
       repositories: [],
       skills: [],
       fingerprint: ""
@@ -265,6 +275,18 @@ export default function App() {
       if (!isRecord(opencodeConfig)) {
         throw new Error("OpenCode configuration must be a JSON object");
       }
+      const environmentValues = new Map<string, string>();
+      for (const variable of draft.environment) {
+        const key = variable.key.trim();
+        if (!key && !variable.value) continue;
+        if (!key) throw new Error("Every environment variable needs a key");
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+          throw new Error(`Invalid environment variable name: ${key}`);
+        }
+        if (environmentValues.has(key)) throw new Error(`Duplicate environment variable: ${key}`);
+        environmentValues.set(key, variable.value);
+      }
+      const environment = Object.fromEntries(environmentValues);
       if (!draft.name.trim() || !draft.version.trim() || !draft.instructions.trim()) {
         throw new Error("Name, version and instructions are required");
       }
@@ -276,6 +298,7 @@ export default function App() {
         version: draft.version.trim(),
         instructions: draft.instructions,
         opencodeConfig,
+        environment,
         repositories: draft.repositories
           .map(repository => ({
             url: repository.url.trim(),
@@ -522,6 +545,12 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
     ));
   };
 
+  const updateEnvironment = (index: number, key: keyof EnvironmentVariable, value: string) => {
+    setField("environment", draft.environment.map((variable, current) =>
+      current === index ? { ...variable, [key]: value } : variable
+    ));
+  };
+
   return (
     <form onSubmit={onSubmit} className="space-y-6">
       <section className={sectionClass}>
@@ -542,6 +571,48 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
       <section className={sectionClass}>
         <div className="mb-4"><h2 className="font-semibold">OpenCode configuration</h2><p className="mt-1 text-sm text-slate-400">A JSON object written to opencode.json.</p></div>
         <textarea value={draft.opencodeConfig} onChange={event => setField("opencodeConfig", event.currentTarget.value)} required spellCheck={false} className={`${textAreaClass} min-h-64`} />
+      </section>
+
+      <section className={sectionClass}>
+        <div className="mb-4">
+          <h2 className="font-semibold">Container environment</h2>
+          <p className="mt-1 text-sm text-slate-400">Variables injected when a new agent container starts.</p>
+          <p className="mt-2 text-xs text-amber-300">Values are stored in plaintext in the identity catalog and instance snapshots. Restrict access; do not use this for secrets unless that storage is acceptable.</p>
+        </div>
+        <div className="space-y-2">
+          {draft.environment.map((variable, index) => (
+            <div key={index} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+              <input
+                aria-label={`Environment variable ${index + 1} key`}
+                value={variable.key}
+                onChange={event => updateEnvironment(index, "key", event.currentTarget.value)}
+                className="field"
+                placeholder="OPENAI_API_KEY"
+              />
+              <input
+                aria-label={`Environment variable ${index + 1} value`}
+                value={variable.value}
+                onChange={event => updateEnvironment(index, "value", event.currentTarget.value)}
+                className="field"
+                placeholder="Value"
+              />
+              <button
+                type="button"
+                onClick={() => setField("environment", draft.environment.filter((_, current) => current !== index))}
+                className="rounded-lg px-3 text-rose-300 hover:bg-rose-950/40"
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => setField("environment", [...draft.environment, { key: "", value: "" }])}
+          className={`mt-3 ${buttonClass}`}
+        >
+          + Add variable
+        </button>
       </section>
 
       <section className={sectionClass}>

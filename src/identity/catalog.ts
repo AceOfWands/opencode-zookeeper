@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import yaml from "js-yaml";
 import { z } from "zod";
 import { config } from "../config.js";
+import { IdentityEnvironmentSchema } from "./environment.js";
 import type { IdentityManifest, RepositorySpec, ResolvedIdentity } from "../types.js";
 
 const RepositorySchema = z.object({
@@ -18,6 +19,7 @@ const ManifestSchema = z.object({
   description: z.string().optional(),
   version: z.string().min(1),
   files: z.object({ instructions: z.string(), opencode: z.string() }),
+  environment: IdentityEnvironmentSchema.default({}),
   ssh: z.object({
     key_ref: z.string().min(1),
     mount_path: z.string().optional(),
