@@ -25,7 +25,13 @@
   },
   "settings": {
     "event_subscriptions": {
-      "bot_events": ["message.channels", "message.groups"]
+      "bot_events": [
+        "message.channels",
+        "message.groups",
+        "channel_archive",
+        "channel_deleted",
+        "group_deleted"
+      ]
     },
     "socket_mode_enabled": true
   }

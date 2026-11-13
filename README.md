@@ -10,7 +10,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 - Each OpenCode server gets a unique cryptographically generated password, stored in the orchestrator's SQLite database.
 - Identity profiles are versioned filesystem templates; running instances pin a snapshot.
 - SQLite stores identity/instance/runtime/channel metadata and per-agent OpenCode authentication secrets. It does not store Slack messages or conversation transcripts.
-- Managed container lifecycle events update each agent's persisted status; the status is reconciled with the runtime when the event stream connects or reconnects.
+- Managed container lifecycle events update each agent's persisted status; the status is reconciled with the runtime when the event stream connects or reconnects. Slack channel deletion destroys the associated agent, while a received channel archive event stops its container.
 - `AGENT_IDLE_TIMEOUT_SECONDS` stops idle containers after the configured inactivity period and lets user or scheduled interactions wake them again; `0` disables this behavior.
 - OpenCode stores its own sessions under the persistent per-instance data directory.
 
@@ -25,7 +25,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 ## Quick start (Docker)
 
 1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`. Enable Interactivity & Shortcuts and register the `/identities` and `/agent-create` slash commands; with Socket Mode, no public request URL is needed.
-2. Configure bot scopes: `chat:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `users:read`, `app_mentions:read`. Subscribe to `message.channels` and `message.groups`. Reinstall the app after changing scopes.
+2. Configure bot scopes: `chat:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `users:read`, `app_mentions:read`. Subscribe to `message.channels`, `message.groups`, `channel_archive`, `channel_deleted` and `group_deleted`. Reinstall the app after changing scopes. Slack's Events API does not deliver the private-channel `group_archive` event; private-channel archives are therefore ignored.
 3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID, provider credentials and a random `ADMIN_PASSWORD` (at least 24 characters).
 4. Add an identity under `identity-catalog/identities/`.
 5. Set `HOST_INSTANCE_ROOT` and `HOST_SSH_SECRETS_DIR` in `.env` to absolute paths on the Docker/Podman host. This is essential: bind mount source paths are resolved by the host daemon, not by the orchestrator container. The defaults in `.env.example` are placeholders.

@@ -21,7 +21,9 @@ export class SlackGateway {
     private readonly registry: AgentRegistry,
     private readonly catalog: IdentityCatalog,
     private readonly onMessage: (instanceId: string, text: string, channelId: string) => Promise<void>,
-    private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>
+    private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>,
+    private readonly onChannelArchived: (channelId: string) => Promise<void>,
+    private readonly onChannelDeleted: (channelId: string) => Promise<void>
   ) {
     if (!slackConfigured()) {
       logger.warn("Slack is not configured; Slack integration disabled");
@@ -77,6 +79,9 @@ export class SlackGateway {
         await respond({ response_type: "ephemeral", replace_original: true, text: "Could not create the agent. Check the identity ID and orchestrator logs." });
       }
     });
+    this.app.event("channel_archive", async ({ event }) => this.handleChannelArchived(event.channel));
+    this.app.event("channel_deleted", async ({ event }) => this.handleChannelDeleted(event.channel));
+    this.app.event("group_deleted", async ({ event }) => this.handleChannelDeleted(event.channel));
     this.app.message(async ({ message, say, client }) => {
       const msg = message as { channel?: string; user?: string; text?: string; bot_id?: string; subtype?: string };
       if (!msg.channel || !msg.text || msg.bot_id || msg.subtype || !msg.user) return;
@@ -95,6 +100,10 @@ export class SlackGateway {
     if (!this.app) return;
     await this.app.start();
     logger.info("Slack Socket Mode connected");
+  }
+
+  async stop(): Promise<void> {
+    if (this.app) await this.app.stop();
   }
 
   async createPrivateChannel(name: string): Promise<string | undefined> {
@@ -116,5 +125,21 @@ export class SlackGateway {
     if (!this.app) return;
     try { await this.app.client.conversations.archive({ channel }); }
     catch (error) { logger.warn({ error, channel }, "Could not archive Slack channel"); }
+  }
+
+  private async handleChannelArchived(channelId: string): Promise<void> {
+    try { await this.onChannelArchived(channelId); }
+    catch (error) {
+      logger.error({ error, channelId }, "Could not stop agent for archived Slack channel");
+      throw error;
+    }
+  }
+
+  private async handleChannelDeleted(channelId: string): Promise<void> {
+    try { await this.onChannelDeleted(channelId); }
+    catch (error) {
+      logger.error({ error, channelId }, "Could not destroy agent for deleted Slack channel");
+      throw error;
+    }
   }
 }

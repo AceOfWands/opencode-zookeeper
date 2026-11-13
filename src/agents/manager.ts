@@ -195,6 +195,13 @@ export class AgentManager {
     this.registry.update(id, { status: "stopped", opencodeUrl: undefined });
   }
 
+  async stopByChannel(channelId: string): Promise<void> {
+    const instance = this.registry.getByChannel(channelId);
+    if (!instance || instance.status === "stopped") return;
+    await this.stop(instance.id);
+    logger.info({ instanceId: instance.id, channelId }, "Stopped agent for archived Slack channel");
+  }
+
   isProcessingInteraction(id: string): boolean {
     return (this.activeInteractions.get(id) ?? 0) > 0;
   }
@@ -243,13 +250,20 @@ export class AgentManager {
     await this.start(id);
   }
 
-  async destroy(id: string): Promise<void> {
+  async destroy(id: string, archiveChannel = true): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
     if (instance.containerId) await this.runtime.remove(instance.containerId);
-    if (instance.slackChannelId) await this.slack.archiveChannel(instance.slackChannelId);
+    if (archiveChannel && instance.slackChannelId) await this.slack.archiveChannel(instance.slackChannelId);
     await fs.rm(path.join(config.instanceRoot, id), { recursive: true, force: true });
     this.registry.remove(id);
+  }
+
+  async destroyByChannel(channelId: string): Promise<void> {
+    const instance = this.registry.getByChannel(channelId);
+    if (!instance) return;
+    await this.destroy(instance.id, false);
+    logger.info({ instanceId: instance.id, channelId }, "Destroyed agent for deleted Slack channel");
   }
 
   async recover(): Promise<void> {

@@ -19,7 +19,9 @@ let manager!: AgentManager;
 const slack = new SlackGateway(registry, catalog, async (instanceId, text, channelId) => {
   const response = await manager.sendMessage(instanceId, text);
   await slack.postMessage(channelId, response);
-}, (identityId, displayName) => manager.create(identityId, displayName));
+}, (identityId, displayName) => manager.create(identityId, displayName),
+channelId => manager.stopByChannel(channelId),
+channelId => manager.destroyByChannel(channelId));
 manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, slack);
 
 await slack.start();
@@ -41,6 +43,7 @@ async function shutdown(signal: string) {
   scheduler.stop();
   stopWatchingContainerEvents();
   await server.close();
+  await slack.stop();
   closeDatabase();
   process.exit(0);
 }
