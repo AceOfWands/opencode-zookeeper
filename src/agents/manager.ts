@@ -7,8 +7,10 @@ import type { AgentInstance, ResolvedIdentity } from "../types.js";
 import { IdentityCatalog } from "../identity/catalog.js";
 import { IdentityProvisioner } from "../identity/provisioner.js";
 import { AgentRegistry } from "./registry.js";
+import { AgentQuestionRegistry, type PendingAgentQuestion } from "./questions.js";
+import { parseQuestionAnswers } from "./question-answers.js";
 import type { ContainerRuntime, BindMount } from "../runtime/container-runtime.js";
-import { OpenCodeClient } from "../opencode/client.js";
+import { isOpenCodeQuestionRequest, OpenCodeClient } from "../opencode/client.js";
 import { AGENT_HOME, createContainerEnvironment } from "./container-environment.js";
 import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
 import type { SlackGateway } from "../slack/gateway.js";
@@ -28,6 +30,8 @@ export class AgentManager {
   private activeInteractions = new Map<string, number>();
   private idleStops = new Map<string, Promise<void>>();
   private resumeOperations = new Map<string, Promise<void>>();
+  private questionWatchers = new Map<string, AbortController>();
+  private readonly questions = new AgentQuestionRegistry();
 
   constructor(
     private readonly catalog: IdentityCatalog,
@@ -114,6 +118,89 @@ export class AgentManager {
     state.lastInteractionAt = Date.now();
     await fs.writeFile(this.stateFile(id), JSON.stringify(state, null, 2), { mode: 0o600 });
     this.registry.update(id, { opencodeUrl: endpoint, status: "running" });
+    this.startQuestionWatcher(id, client, state.sessionId);
+  }
+
+  private startQuestionWatcher(id: string, client: OpenCodeClient, sessionId: string): void {
+    this.stopQuestionWatcher(id);
+    const controller = new AbortController();
+    this.questionWatchers.set(id, controller);
+    void this.watchQuestionEvents(id, sessionId, client, controller.signal).catch(error => {
+      if (!controller.signal.aborted) {
+        logger.error({ error, instanceId: id }, "OpenCode question event watcher stopped unexpectedly");
+      }
+      if (this.questionWatchers.get(id) === controller) this.questionWatchers.delete(id);
+    });
+  }
+
+  private stopQuestionWatcher(id: string): void {
+    this.questionWatchers.get(id)?.abort();
+    this.questionWatchers.delete(id);
+  }
+
+  private async watchQuestionEvents(
+    id: string,
+    sessionId: string,
+    client: OpenCodeClient,
+    signal: AbortSignal
+  ): Promise<void> {
+    while (!signal.aborted) {
+      try {
+        await this.deliverUndeliveredQuestions(id);
+        for await (const event of client.events(signal)) {
+          if (signal.aborted) return;
+          if (event.type === "question.asked") await this.handleQuestionEvent(id, sessionId, event.properties);
+        }
+        if (!signal.aborted) logger.warn({ instanceId: id }, "OpenCode event stream ended; reconnecting");
+      } catch (error) {
+        if (signal.aborted) return;
+        logger.warn({ error, instanceId: id }, "OpenCode event stream failed; reconnecting");
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+
+  private async handleQuestionEvent(
+    id: string,
+    sessionId: string,
+    properties: Record<string, unknown>
+  ): Promise<void> {
+    if (!isOpenCodeQuestionRequest(properties)) {
+      logger.warn({ instanceId: id }, "Ignoring malformed OpenCode question event");
+      return;
+    }
+    if (properties.sessionID !== sessionId) return;
+    const instance = this.registry.get(id);
+    if (!instance?.slackChannelId) throw new Error("Cannot deliver an agent question without a Slack channel");
+    const created = this.questions.create({
+      agentId: id,
+      questionId: properties.id,
+      sessionId: properties.sessionID,
+      channelId: instance.slackChannelId,
+      questions: properties.questions,
+      status: "pending"
+    });
+    if (created) logger.info({ instanceId: id, questionId: properties.id }, "Received an OpenCode question");
+    await this.deliverUndeliveredQuestions(id);
+  }
+
+  private async deliverUndeliveredQuestions(id: string): Promise<void> {
+    const instance = this.registry.get(id);
+    if (!instance?.slackChannelId) {
+      if (this.questions.listUndelivered(id).length > 0) {
+        throw new Error("Cannot deliver pending agent questions without a Slack channel");
+      }
+      return;
+    }
+    for (const question of this.questions.listUndelivered(id)) {
+      const threadTs = await this.slack.postQuestion(instance.slackChannelId, instance.displayName, {
+        id: question.questionId,
+        sessionID: question.sessionId,
+        questions: question.questions
+      });
+      this.questions.setThreadTs(id, question.questionId, threadTs);
+      logger.info({ instanceId: id, questionId: question.questionId, threadTs }, "Posted agent question to Slack");
+    }
   }
 
   private async resolveContainerEndpoint(containerId: string): Promise<string> {
@@ -159,6 +246,49 @@ export class AgentManager {
     }
   }
 
+  getPendingQuestion(channelId: string, threadTs: string): PendingAgentQuestion | undefined {
+    return this.questions.getByThread(channelId, threadTs);
+  }
+
+  async replyToQuestion(question: PendingAgentQuestion, userId: string, text: string): Promise<void> {
+    if (userId !== config.SLACK_OWNER_USER_ID) throw new Error("Only the configured Slack owner can answer agent questions");
+    const instance = this.registry.getByChannel(question.channelId);
+    if (!instance || instance.id !== question.agentId) throw new Error("Agent question channel is no longer available");
+    const claimed = this.questions.claim(question.agentId, question.questionId);
+    if (!claimed || claimed.channelId !== question.channelId || claimed.sessionId !== question.sessionId) {
+      throw new Error("This agent question is no longer pending");
+    }
+
+    const count = this.activeInteractions.get(instance.id) ?? 0;
+    this.activeInteractions.set(instance.id, count + 1);
+    try {
+      await this.ensureRunning(instance.id);
+      const current = this.registry.get(instance.id);
+      if (!current?.opencodeUrl) throw new Error("Agent is not running");
+      const statePath = this.stateFile(instance.id);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      if (state.sessionId !== claimed.sessionId) throw new Error("Agent session changed while the question was pending");
+      const answers = parseQuestionAnswers({
+        id: claimed.questionId,
+        sessionID: claimed.sessionId,
+        questions: claimed.questions
+      }, text);
+      const client = new OpenCodeClient(current.opencodeUrl, this.registry.getOpenCodePassword(instance.id));
+      const accepted = await client.replyQuestion(claimed.questionId, answers);
+      if (!accepted) throw new Error("OpenCode did not accept the answer to the pending question");
+      state.lastInteractionAt = Date.now();
+      await fs.writeFile(statePath, JSON.stringify(state, null, 2), { mode: 0o600 });
+      this.questions.markAnswered(instance.id, claimed.questionId);
+    } catch (error) {
+      this.questions.release(instance.id, claimed.questionId);
+      throw error;
+    } finally {
+      const remaining = (this.activeInteractions.get(instance.id) ?? 1) - 1;
+      if (remaining > 0) this.activeInteractions.set(instance.id, remaining);
+      else this.activeInteractions.delete(instance.id);
+    }
+  }
+
   async start(id: string): Promise<void> {
     let instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
@@ -193,6 +323,7 @@ export class AgentManager {
   async stop(id: string): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
+    this.stopQuestionWatcher(id);
     if (instance.containerId) await this.runtime.stop(instance.containerId);
     this.registry.update(id, { status: "stopped", opencodeUrl: undefined });
   }
@@ -218,6 +349,7 @@ export class AgentManager {
       if (this.isProcessingInteraction(id)) return;
       const current = this.registry.get(id);
       if (!current || current.status !== "running") return;
+      this.stopQuestionWatcher(id);
       if (current.containerId) await this.runtime.stop(current.containerId);
       this.registry.update(id, { status: "idle", opencodeUrl: undefined });
       logger.info({ instanceId: id, containerId: current.containerId }, "Stopped idle agent container");
@@ -247,6 +379,7 @@ export class AgentManager {
   async restart(id: string): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
+    this.stopQuestionWatcher(id);
     if (instance.containerId) {
       try { await this.runtime.stop(instance.containerId); }
       catch (error) { if (!isNotFound(error)) throw error; }
@@ -257,6 +390,7 @@ export class AgentManager {
   async destroy(id: string, archiveChannel = true): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
+    this.stopQuestionWatcher(id);
     if (instance.containerId) await this.runtime.remove(instance.containerId);
     if (archiveChannel && instance.slackChannelId) await this.slack.archiveChannel(instance.slackChannelId);
     await fs.rm(path.join(config.instanceRoot, id), { recursive: true, force: true });

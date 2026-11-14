@@ -4,6 +4,13 @@ import { logger } from "../logger.js";
 import type { AgentRegistry } from "../agents/registry.js";
 import type { AgentInstance } from "../types.js";
 import type { IdentityCatalog } from "../identity/catalog.js";
+import type { OpenCodeQuestionRequest } from "../opencode/client.js";
+import type { PendingAgentQuestion } from "../agents/questions.js";
+
+interface QuestionCallbacks {
+  getPendingByThread: (channelId: string, threadTs: string) => PendingAgentQuestion | undefined;
+  submitAnswer: (question: PendingAgentQuestion, userId: string, text: string) => Promise<void>;
+}
 
 function escapeSlackText(value: string): string {
   return value.replace(/[&<>]/g, character => {
@@ -23,7 +30,8 @@ export class SlackGateway {
     private readonly onMessage: (instanceId: string, text: string, channelId: string) => Promise<void>,
     private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>,
     private readonly onChannelArchived: (channelId: string) => Promise<void>,
-    private readonly onChannelDeleted: (channelId: string) => Promise<void>
+    private readonly onChannelDeleted: (channelId: string) => Promise<void>,
+    private readonly questionCallbacks: QuestionCallbacks
   ) {
     if (!slackConfigured()) {
       logger.warn("Slack is not configured; Slack integration disabled");
@@ -83,10 +91,34 @@ export class SlackGateway {
     this.app.event("channel_deleted", async ({ event }) => this.handleChannelDeleted(event.channel));
     this.app.event("group_deleted", async ({ event }) => this.handleChannelDeleted(event.channel));
     this.app.message(async ({ message, say, client }) => {
-      const msg = message as { channel?: string; user?: string; text?: string; bot_id?: string; subtype?: string };
+      const msg = message as {
+        channel?: string;
+        user?: string;
+        text?: string;
+        thread_ts?: string;
+        bot_id?: string;
+        subtype?: string;
+      };
       if (!msg.channel || !msg.text || msg.bot_id || msg.subtype || !msg.user) return;
       const instance = this.registry.getByChannel(msg.channel);
       if (!instance || (instance.status !== "running" && instance.status !== "idle" && instance.status !== "stopped")) return;
+      if (msg.thread_ts) {
+        const pending = this.questionCallbacks.getPendingByThread(msg.channel, msg.thread_ts);
+        if (pending) {
+          if (msg.user !== config.SLACK_OWNER_USER_ID) {
+            await say({ text: "Only the configured Slack owner can answer this question.", thread_ts: msg.thread_ts });
+            return;
+          }
+          try {
+            await this.questionCallbacks.submitAnswer(pending, msg.user, msg.text);
+            await this.postMessage(msg.channel, "Answer sent. The agent is continuing.", msg.thread_ts);
+          } catch (error) {
+            logger.error({ error, instanceId: instance.id, questionId: pending.questionId }, "Slack agent question reply failed");
+            await say({ text: "I could not submit that answer. Please check the format and try again.", thread_ts: msg.thread_ts });
+          }
+          return;
+        }
+      }
       try {
         await this.onMessage(instance.id, msg.text, msg.channel);
       } catch (error) {
@@ -116,9 +148,47 @@ export class SlackGateway {
     return channelId;
   }
 
-  async postMessage(channel: string, text: string): Promise<void> {
+  async postMessage(channel: string, text: string, threadTs?: string): Promise<void> {
     if (!this.app) return;
-    await this.app.client.chat.postMessage({ channel, text: text.slice(0, 39_000), mrkdwn: true });
+    await this.app.client.chat.postMessage({
+      channel,
+      text: text.slice(0, 39_000),
+      mrkdwn: true,
+      ...(threadTs ? { thread_ts: threadTs } : {})
+    });
+  }
+
+  async postQuestion(channel: string, displayName: string, request: OpenCodeQuestionRequest): Promise<string> {
+    if (!this.app) throw new Error("Cannot post an agent question because Slack is not configured");
+    const lines = [
+      `${displayName} needs your input. Reply to this message in a thread to continue.`,
+      ""
+    ];
+    request.questions.forEach((question, index) => {
+      const heading = question.header ? `${question.header}: ` : "";
+      lines.push(`${index + 1}. ${heading}${question.question}`);
+      question.options.forEach((option, optionIndex) => {
+        lines.push(`   ${optionIndex + 1}) ${option.label}${option.description ? ` — ${option.description}` : ""}`);
+      });
+      if (question.custom) lines.push("   You can also enter a custom answer.");
+      if (question.multiple) lines.push("   For multiple selections, separate option labels with semicolons.");
+      lines.push("");
+    });
+    if (request.questions.length > 1) {
+      lines.push("Reply with one answer per line, in question order.");
+    } else {
+      lines.push("Reply with an option label or number, or enter a custom answer if allowed.");
+    }
+
+    const text = lines.join("\n");
+    if (text.length > 39_000) throw new Error("OpenCode question is too long to post in Slack");
+    const response = await this.app.client.chat.postMessage({
+      channel,
+      text,
+      mrkdwn: false
+    });
+    if (!response.ts) throw new Error("Slack did not return a timestamp for the agent question");
+    return response.ts;
   }
 
   async archiveChannel(channel: string): Promise<void> {

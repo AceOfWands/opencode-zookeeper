@@ -44,7 +44,13 @@ export class IdentityProvisioner {
       if (!stat.isFile()) throw new Error("SSH key reference is not a regular file");
     }
 
-    await fs.writeFile(path.join(workspace, "AGENTS.md"), identity.instructions, { mode: 0o644 });
+    const interactionInstructions = [
+      "",
+      "## Asking for user input",
+      "When a missing decision blocks correct progress, use OpenCode's built-in question tool to ask the user. Prefer concise, concrete choices and wait for the user's answer before continuing. Questions are delivered in the agent's Slack channel."
+    ].join("\n");
+    await fs.writeFile(path.join(workspace, "AGENTS.md"),
+      `${identity.instructions.trimEnd()}${interactionInstructions}\n`, { mode: 0o644 });
     const projectConfig = { ...identity.opencodeConfig };
     await fs.writeFile(path.join(workspace, "opencode.json"), JSON.stringify(projectConfig, null, 2), { mode: 0o644 });
 

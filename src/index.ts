@@ -32,7 +32,10 @@ const slack = new SlackGateway(registry, catalog, async (instanceId, text, chann
   await slack.postMessage(channelId, response);
 }, (identityId, displayName) => manager.create(identityId, displayName),
 channelId => manager.stopByChannel(channelId),
-channelId => manager.destroyByChannel(channelId));
+channelId => manager.destroyByChannel(channelId), {
+  getPendingByThread: (channelId, threadTs) => manager.getPendingQuestion(channelId, threadTs),
+  submitAnswer: (question, userId, text) => manager.replyToQuestion(question, userId, text)
+});
 manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, slack, environmentSecrets);
 
 await slack.start();

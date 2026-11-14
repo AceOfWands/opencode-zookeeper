@@ -37,6 +37,21 @@ CREATE TABLE IF NOT EXISTS agent_instances (
   FOREIGN KEY(identity_id, identity_version) REFERENCES identities(id, version)
 );
 CREATE INDEX IF NOT EXISTS idx_instances_channel ON agent_instances(slack_channel_id);
+CREATE TABLE IF NOT EXISTS agent_questions (
+  agent_id TEXT NOT NULL,
+  question_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  thread_ts TEXT,
+  questions_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending', 'answering', 'answered')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(agent_id, question_id),
+  FOREIGN KEY(agent_id) REFERENCES agent_instances(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_agent_questions_thread
+  ON agent_questions(channel_id, thread_ts, status);
 `);
 
 const instanceColumns = db.prepare("PRAGMA table_info(agent_instances)").all() as Array<{ name: string }>;

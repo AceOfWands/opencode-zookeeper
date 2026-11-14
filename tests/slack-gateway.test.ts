@@ -9,7 +9,10 @@ const { app, appConstructor, eventHandlers, messageHandlers } = vi.hoisted(() =>
       handlers.set(name, handler as (payload: { event: { channel: string } }) => Promise<void>);
     }),
     message: vi.fn((handler: unknown) => messages.set("message", handler as (payload: unknown) => Promise<void>)),
-    client: { conversations: { list: vi.fn() } },
+    client: {
+      conversations: { list: vi.fn() },
+      chat: { postMessage: vi.fn().mockResolvedValue({ ts: "question-ts" }) }
+    },
     start: vi.fn(),
     stop: vi.fn()
   };
@@ -36,12 +39,16 @@ describe("SlackGateway channel lifecycle", () => {
     messageHandlers.clear();
     app.event.mockClear();
     app.message.mockClear();
+    app.client.chat.postMessage.mockClear();
   });
 
   it("handles private and public channel deletion and archive events", async () => {
     const onArchived = vi.fn().mockResolvedValue(undefined);
     const onDeleted = vi.fn().mockResolvedValue(undefined);
-    new SlackGateway({} as never, {} as never, vi.fn(), vi.fn(), onArchived, onDeleted);
+    new SlackGateway({} as never, {} as never, vi.fn(), vi.fn(), onArchived, onDeleted, {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn()
+    });
 
     await eventHandlers.get("channel_archive")!({ event: { channel: "C-archived" } });
     await eventHandlers.get("channel_deleted")!({ event: { channel: "C-deleted" } });
@@ -57,7 +64,10 @@ describe("SlackGateway channel lifecycle", () => {
     const registry = {
       getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "stopped" })
     };
-    new SlackGateway(registry as never, {} as never, onMessage, vi.fn(), vi.fn(), vi.fn());
+    new SlackGateway(registry as never, {} as never, onMessage, vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn()
+    });
 
     await messageHandlers.get("message")!({
       message: { channel: "C-stopped", user: "U-human", text: "Hello" },
@@ -65,5 +75,41 @@ describe("SlackGateway channel lifecycle", () => {
     });
 
     expect(onMessage).toHaveBeenCalledWith("agent-1", "Hello", "C-stopped");
+  });
+
+  it("routes an owner reply in the question thread to OpenCode instead of starting another prompt", async () => {
+    const onMessage = vi.fn().mockResolvedValue(undefined);
+    const pending = {
+      agentId: "agent-1",
+      questionId: "question-1",
+      sessionId: "session-1",
+      channelId: "C-agent",
+      threadTs: "question-ts",
+      questions: [],
+      status: "pending" as const
+    };
+    const submitAnswer = vi.fn().mockResolvedValue(undefined);
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "running" })
+    };
+    new SlackGateway(registry as never, {} as never, onMessage, vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn().mockReturnValue(pending),
+      submitAnswer
+    });
+    const say = vi.fn();
+
+    await messageHandlers.get("message")!({
+      message: { channel: "C-agent", user: "owner", text: "Use TypeScript", thread_ts: "question-ts" },
+      say
+    });
+
+    expect(submitAnswer).toHaveBeenCalledWith(pending, "owner", "Use TypeScript");
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(app.client.chat.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      channel: "C-agent",
+      thread_ts: "question-ts",
+      text: "Answer sent. The agent is continuing."
+    }));
+    expect(say).not.toHaveBeenCalled();
   });
 });
