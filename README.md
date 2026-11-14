@@ -129,7 +129,7 @@ The OpenCode API is version-sensitive. This implementation uses `/global/health`
 
 ## API
 
-The web console at `/` shows agent runtime statuses and refreshes them every five seconds.
+The web console at `/` shows agent runtime statuses and keeps them up to date over a server-sent events stream.
 
 - `GET /api/health`
 - `GET /api/identities`
@@ -139,6 +139,7 @@ The web console at `/` shows agent runtime statuses and refreshes them every fiv
 - `POST /api/identities/:id/validate`
 - `POST /api/agents` body `{ "identityId": "...", "displayName": "Alex" }`
 - `GET /api/agents`
+- `GET /api/agents/events` (server-sent events)
 - `GET /api/agents/:id`
 - `POST /api/agents/:id/stop`
 - `POST /api/agents/:id/start`

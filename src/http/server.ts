@@ -110,6 +110,30 @@ export function buildHttpServer(
   });
 
   app.get("/api/agents", async () => registry.list());
+  app.get("/api/agents/events", (request, reply) => {
+    reply.hijack();
+    const response = reply.raw;
+    response.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no"
+    });
+
+    const sendAgents = () => {
+      if (!response.destroyed) response.write(`event: agents\ndata: ${JSON.stringify(registry.list())}\n\n`);
+    };
+    const unsubscribe = registry.onChange(sendAgents);
+    const heartbeat = setInterval(() => {
+      if (!response.destroyed) response.write(": keep-alive\n\n");
+    }, 15_000);
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    };
+    response.on("close", cleanup);
+    sendAgents();
+  });
   app.get("/api/agents/:id", async (request, reply) => {
     const { id } = request.params as { id: string };
     const instance = manager.get(id);

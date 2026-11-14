@@ -237,9 +237,57 @@ export default function App() {
       return;
     }
     void refreshList().catch(error => setNotice({ message: errorMessage(error), kind: "error" }));
-    void refreshAgents();
-    const interval = window.setInterval(() => void refreshAgents(), 5000);
-    return () => window.clearInterval(interval);
+    const controller = new AbortController();
+    const connectToAgentEvents = async () => {
+      while (!controller.signal.aborted) {
+        try {
+          const response = await fetch("/api/agents/events", {
+            headers: tokenRef.current ? { authorization: `Bearer ${tokenRef.current}` } : {},
+            signal: controller.signal
+          });
+          if (response.status === 401) {
+            sessionStorage.removeItem("identityCatalogToken");
+            tokenRef.current = "";
+            setAuthenticated(false);
+            throw new Error("Authentication required");
+          }
+          if (!response.ok) throw new Error(`Request failed (${response.status})`);
+          if (!response.body) throw new Error("Agent event stream is unavailable");
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (!controller.signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) throw new Error("Agent event stream ended");
+            buffer += decoder.decode(value, { stream: true });
+
+            let frameBoundary = /\r?\n\r?\n/.exec(buffer);
+            while (frameBoundary?.index !== undefined) {
+              const frame = buffer.slice(0, frameBoundary.index);
+              buffer = buffer.slice(frameBoundary.index + frameBoundary[0].length);
+              const data = frame.split(/\r?\n/)
+                .filter(line => line.startsWith("data:"))
+                .map(line => line.slice(5).replace(/^ /, ""))
+                .join("\n");
+              if (data) {
+                setAgents(JSON.parse(data) as AgentStatus[]);
+                setAgentsCheckedAt(new Date());
+                setAgentsError(null);
+              }
+              frameBoundary = /\r?\n\r?\n/.exec(buffer);
+            }
+          }
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          setAgentsError(errorMessage(error));
+          if (errorMessage(error) === "Authentication required") return;
+          await new Promise(resolve => window.setTimeout(resolve, 5000));
+        }
+      }
+    };
+    void connectToAgentEvents();
+    return () => controller.abort();
   }, [authenticated]);
 
   const visibleIdentities = identities.filter(identity =>

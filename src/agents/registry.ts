@@ -1,8 +1,16 @@
 import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
 import { db } from "../db.js";
 import type { AgentInstance } from "../types.js";
 
 export class AgentRegistry {
+  private readonly events = new EventEmitter();
+
+  onChange(listener: () => void): () => void {
+    this.events.on("change", listener);
+    return () => this.events.off("change", listener);
+  }
+
   registerIdentity(identity: { id: string; version: string; name: string; description?: string; root: string; fingerprint: string }): void {
     db.prepare(`INSERT OR IGNORE INTO identities(id,version,name,description,root_path,fingerprint,registered_at)
       VALUES(?,?,?,?,?,?,?)`).run(identity.id, identity.version, identity.name, identity.description ?? null,
@@ -18,6 +26,7 @@ export class AgentRegistry {
       (id,identity_id,identity_version,display_name,status,container_name,workspace_path,state_path,slack_channel_id,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(input.id, input.identityId, input.identityVersion, input.displayName,
       "provisioning", input.containerName, input.workspacePath, input.statePath, input.channelId ?? null, now, now);
+    this.events.emit("change");
   }
 
   getOpenCodePassword(id: string): string {
@@ -44,13 +53,15 @@ export class AgentRegistry {
     if (!columns.length) return;
     columns.push("updated_at = ?");
     values.push(new Date().toISOString(), id);
-    db.prepare(`UPDATE agent_instances SET ${columns.join(", ")} WHERE id = ?`).run(...values);
+    const result = db.prepare(`UPDATE agent_instances SET ${columns.join(", ")} WHERE id = ?`).run(...values);
+    if (result.changes > 0) this.events.emit("change");
   }
 
   updateContainerStatus(containerId: string, status: string): boolean {
     const result = db.prepare(`UPDATE agent_instances SET status = ?, updated_at = ?
       WHERE container_id = ? AND status != ? AND NOT (status = 'idle' AND ? != 'running')`)
       .run(status, new Date().toISOString(), containerId, status, status);
+    if (result.changes > 0) this.events.emit("change");
     return result.changes > 0;
   }
 
@@ -65,7 +76,10 @@ export class AgentRegistry {
   list(): AgentInstance[] {
     return (db.prepare("SELECT * FROM agent_instances ORDER BY created_at DESC").all() as Record<string, unknown>[]).map(r => this.map(r));
   }
-  remove(id: string): void { db.prepare("DELETE FROM agent_instances WHERE id = ?").run(id); }
+  remove(id: string): void {
+    const result = db.prepare("DELETE FROM agent_instances WHERE id = ?").run(id);
+    if (result.changes > 0) this.events.emit("change");
+  }
 
   private map(row: Record<string, unknown>): AgentInstance {
     return {
