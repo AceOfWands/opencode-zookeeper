@@ -43,7 +43,10 @@ function bytes(value: string): number {
 
 export class DockerRuntime implements ContainerRuntime {
   private docker = new Docker({ socketPath: config.DOCKER_SOCKET_PATH });
+  private imagePreparations = new Map<string, Promise<void>>();
+
   async create(spec: CreateContainerSpec): Promise<string> {
+    await this.ensureImage(spec.image);
     const binds = spec.mounts.map((m: BindMount) => `${m.source}:${m.target}${m.readOnly ? ":ro" : ""}`);
     const container = await this.docker.createContainer({
       Image: spec.image, name: spec.name, Env: Object.entries(spec.env).map(([k,v]) => `${k}=${v}`),
@@ -57,6 +60,41 @@ export class DockerRuntime implements ContainerRuntime {
     });
     return container.id;
   }
+
+  private async ensureImage(image: string): Promise<void> {
+    let preparation = this.imagePreparations.get(image);
+    if (!preparation) {
+      preparation = this.pullImageIfMissing(image);
+      this.imagePreparations.set(image, preparation);
+    }
+    try {
+      await preparation;
+    } finally {
+      if (this.imagePreparations.get(image) === preparation) this.imagePreparations.delete(image);
+    }
+  }
+
+  private async pullImageIfMissing(image: string): Promise<void> {
+    try {
+      await this.docker.getImage(image).inspect();
+      return;
+    } catch (error) {
+      if (typeof error !== "object" || error === null || !("statusCode" in error) || error.statusCode !== 404) {
+        throw error;
+      }
+    }
+
+    logger.info({ image }, "Agent image is missing; pulling it before container creation");
+    const stream = await this.docker.pull(image);
+    await new Promise<void>((resolve, reject) => {
+      this.docker.modem.followProgress(stream, (error: Error | null) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+    logger.info({ image }, "Agent image pull completed");
+  }
+
   async start(id: string): Promise<void> { await this.docker.getContainer(id).start(); }
   async stop(id: string): Promise<void> {
     try { await this.docker.getContainer(id).stop({ t: 10 }); }

@@ -12,6 +12,8 @@
 
 If it is not compatible, build a dedicated agent image from an official OpenCode installation base and pin the OpenCode version. The orchestrator's `AGENT_IMAGE` is configurable.
 
+Before creating an agent container, the orchestrator checks whether its configured image is available locally and pulls it if missing. The first agent creation therefore needs registry access when the image has not already been downloaded.
+
 ## Docker socket
 
 The socket mount grants near-root control over the host. A read-only bind mount of the socket does not make the Docker API read-only. Restrict who can call the orchestrator's management API, keep it on a private network, and consider a narrowly scoped socket proxy if you need a stronger boundary.
