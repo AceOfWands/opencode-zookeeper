@@ -206,7 +206,7 @@ export default function App() {
     if (agentsRefreshInFlight.current || !tokenRef.current) return;
     agentsRefreshInFlight.current = true;
     try {
-      setAgents(await api<AgentStatus[]>("/agents"));
+      setAgents(await api<AgentStatus[]>("/api/agents"));
       setAgentsCheckedAt(new Date());
       setAgentsError(null);
     } catch (error) {

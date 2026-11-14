@@ -38,7 +38,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
    ```
 7. Create an agent:
    ```bash
-   curl -X POST http://127.0.0.1:3000/agents \
+   curl -X POST http://127.0.0.1:3000/api/agents \
      -H 'content-type: application/json' \
      -d '{"identityId":"software-architect","displayName":"Alex"}'
    ```
@@ -131,18 +131,20 @@ The OpenCode API is version-sensitive. This implementation uses `/global/health`
 
 The web console at `/` shows agent runtime statuses and refreshes them every five seconds.
 
-- `GET /health`
-- `GET /identities`
-- `GET /identities/:id`
-- `POST /identities/:id/validate`
-- `POST /agents` body `{ "identityId": "...", "displayName": "Alex" }`
-- `GET /agents`
-- `GET /agents/:id`
-- `POST /agents/:id/stop`
-- `POST /agents/:id/start`
-- `POST /agents/:id/restart`
-- `DELETE /agents/:id`
-- `POST /agents/:id/message` body `{ "text": "..." }`
+- `GET /api/health`
+- `GET /api/identities`
+- `GET /api/identities/:id`
+- `POST /api/identities` and `PUT /api/identities/:id` to create or update identities
+- `DELETE /api/identities/:id`
+- `POST /api/identities/:id/validate`
+- `POST /api/agents` body `{ "identityId": "...", "displayName": "Alex" }`
+- `GET /api/agents`
+- `GET /api/agents/:id`
+- `POST /api/agents/:id/stop`
+- `POST /api/agents/:id/start`
+- `POST /api/agents/:id/restart`
+- `DELETE /api/agents/:id`
+- `POST /api/agents/:id/message` body `{ "text": "..." }`
 
 ## Slack behavior
 

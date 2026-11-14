@@ -7,8 +7,8 @@ The orchestrator serves an identity-management UI at `/` on the existing HTTP po
 When `ADMIN_PASSWORD` or `ADMIN_SECRET_FILE` is configured, the UI prompts for the
 effective orchestrator password and keeps it in
 `sessionStorage` for the lifetime of the browser tab. The token is sent in the
-`Authorization: Bearer ...` header. `/health` remains public; the UI API and existing
-administrative API endpoints require authentication.
+`Authorization: Bearer ...` header. `/api/health` remains public; the UI API and existing
+administrative API endpoints under `/api/` require authentication.
 
 If neither setting is configured, the API remains unauthenticated as in the
 original application. Set a strong token before exposing the service beyond a trusted
