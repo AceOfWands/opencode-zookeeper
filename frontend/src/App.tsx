@@ -152,6 +152,7 @@ export default function App() {
   const [agents, setAgents] = useState<AgentStatus[]>([]);
   const [agentsCheckedAt, setAgentsCheckedAt] = useState<Date | null>(null);
   const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [deletingAgentId, setDeletingAgentId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [original, setOriginal] = useState<EditableIdentity | null>(null);
@@ -172,7 +173,7 @@ export default function App() {
     const response = await fetch(url, {
       ...options,
       headers: {
-        "content-type": "application/json",
+        ...(options.body != null ? { "content-type": "application/json" } : {}),
         ...(tokenRef.current ? { authorization: `Bearer ${tokenRef.current}` } : {}),
         ...options.headers
       }
@@ -367,6 +368,21 @@ export default function App() {
     }
   };
 
+  const handleDeleteAgent = async (agent: AgentStatus) => {
+    if (!window.confirm(`Delete agent "${agent.displayName}"? Its container (if present), Slack channel, and local data will also be removed.`)) return;
+    setDeletingAgentId(agent.id);
+    setNotice(null);
+    try {
+      await api(`/api/agents/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
+      setAgents(current => current.filter(item => item.id !== agent.id));
+      setNotice({ message: `Agent "${agent.displayName}" deleted.`, kind: "success" });
+    } catch (error) {
+      setNotice({ message: errorMessage(error), kind: "error" });
+    } finally {
+      setDeletingAgentId(null);
+    }
+  };
+
   const handleDuplicate = () => {
     if (!original) return;
     const newId = window.prompt("New identity ID (lowercase letters, numbers and hyphens):", `${original.id}-copy`);
@@ -497,6 +513,14 @@ export default function App() {
                     </div>
                     <p className="mt-3 truncate text-xs text-slate-400" title={agent.containerName}>{agent.containerName}</p>
                     <p className="mt-1 text-xs text-slate-500">Created {new Date(agent.createdAt).toLocaleString()}</p>
+                    <button
+                      type="button"
+                      disabled={deletingAgentId !== null}
+                      onClick={() => void handleDeleteAgent(agent)}
+                      className="mt-3 rounded-lg border border-rose-900/70 px-3 py-1.5 text-sm text-rose-300 hover:bg-rose-950/60 disabled:opacity-40"
+                    >
+                      {deletingAgentId === agent.id ? "Deleting..." : "Delete agent"}
+                    </button>
                   </li>
                 ))}
               </ul>

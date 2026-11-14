@@ -108,6 +108,14 @@ describe("DockerRuntime", () => {
     expect(pull).not.toHaveBeenCalled();
   });
 
+  it("treats removing an already-missing container as successful", async () => {
+    const missingContainerError = Object.assign(new Error("No such container"), { statusCode: 404 });
+    getContainer.mockReturnValue({ remove: vi.fn().mockRejectedValue(missingContainerError) });
+    const runtime = new DockerRuntime();
+
+    await expect(runtime.remove("missing-container")).resolves.toBeUndefined();
+  });
+
   it("creates a missing network and connects the orchestrator before creating its container", async () => {
     vi.stubEnv("HOSTNAME", "orchestrator-id");
     const missingNetworkError = Object.assign(new Error("No such network"), { statusCode: 404 });
