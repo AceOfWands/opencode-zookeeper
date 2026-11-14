@@ -12,6 +12,7 @@ export interface IdentityManifest {
   description?: string;
   version: string;
   files: { instructions: string; opencode: string };
+  user_data?: string;
   environment?: IdentityEnvironment;
   ssh?: {
     key_ref: string;

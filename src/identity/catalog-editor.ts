@@ -10,6 +10,7 @@ export interface EditableIdentity {
   description: string;
   version: string;
   instructions: string;
+  userData: string;
   opencodeConfig: Record<string, unknown>;
   environment: EnvironmentEditorEntry[];
   ssh?: { key_ref: string; mount_path?: string; read_only?: boolean; mount_runtime?: boolean };
@@ -38,6 +39,7 @@ export class IdentityCatalogEditor {
       description: resolved.manifest.description ?? "",
       version: resolved.manifest.version,
       instructions: resolved.instructions,
+      userData: resolved.manifest.user_data ?? "",
       opencodeConfig: resolved.opencodeConfig,
       environment: this.environmentSecrets.toEditorEntries(resolved.manifest.environment ?? {}),
       ...(resolved.manifest.ssh ? { ssh: resolved.manifest.ssh } : {}),

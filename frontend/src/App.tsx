@@ -42,6 +42,7 @@ interface EditableIdentity {
   description: string;
   version: string;
   instructions: string;
+  userData?: string;
   opencodeConfig: Record<string, unknown>;
   environment: EnvironmentVariable[];
   ssh?: {
@@ -63,6 +64,7 @@ interface IdentityDraft {
   description: string;
   version: string;
   instructions: string;
+  userData: string;
   opencodeConfig: string;
   environment: EnvironmentVariable[];
   sshKeyRef: string;
@@ -83,6 +85,7 @@ interface IdentityPayload {
   description: string;
   version: string;
   instructions: string;
+  userData: string;
   opencodeConfig: Record<string, unknown>;
   environment: EnvironmentVariable[];
   repositories: Array<{ url: string; branch?: string; destination: string }>;
@@ -110,6 +113,7 @@ function createDraft(identity?: EditableIdentity): IdentityDraft {
     description: identity?.description ?? "",
     version: identity?.version ?? "1.0.0",
     instructions: identity?.instructions ?? "",
+    userData: identity?.userData ?? "",
     opencodeConfig: JSON.stringify(identity?.opencodeConfig ?? {}, null, 2),
     environment: identity?.environment.map(variable => ({ ...variable })) ?? [],
     sshKeyRef: identity?.ssh?.key_ref ?? "",
@@ -305,6 +309,7 @@ export default function App() {
       description: "",
       version: "1.0.0",
       instructions: "# Agent instructions\n\nDescribe the role, responsibilities and working principles of this agent.",
+      userData: "",
       opencodeConfig: {},
       environment: [],
       repositories: [],
@@ -361,6 +366,7 @@ export default function App() {
         description: draft.description.trim(),
         version: draft.version.trim(),
         instructions: draft.instructions,
+        userData: draft.userData,
         opencodeConfig,
         environment,
         repositories: draft.repositories
@@ -655,6 +661,11 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
       <section className={sectionClass}>
         <div className="mb-4"><h2 className="font-semibold">Instructions</h2><p className="mt-1 text-sm text-slate-400">The identity's AGENTS.md instructions.</p></div>
         <textarea value={draft.instructions} onChange={event => setField("instructions", event.currentTarget.value)} required spellCheck={false} className={`${textAreaClass} min-h-64`} />
+      </section>
+
+      <section className={sectionClass}>
+        <div className="mb-4"><h2 className="font-semibold">User data</h2><p className="mt-1 text-sm text-slate-400">Optional shell script executed once when a new container first starts, before OpenCode launches. It runs after repositories are cloned.</p></div>
+        <textarea aria-label="User data" value={draft.userData} onChange={event => setField("userData", event.currentTarget.value)} spellCheck={false} className={`${textAreaClass} min-h-48`} placeholder="#!/bin/sh&#10;# Initialize the container" />
       </section>
 
       <section className={sectionClass}>

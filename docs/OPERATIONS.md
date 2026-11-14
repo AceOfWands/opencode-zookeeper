@@ -42,3 +42,8 @@ Runtime SSH mount is opt-in (`ssh.mount_runtime: true`). `key_ref` must be a bas
 ## Host bind-mount path translation
 
 The orchestrator runs in a container but asks the host Docker/Podman daemon to create agent containers. Bind-mount source paths are interpreted by that daemon on the host. Therefore `HOST_INSTANCE_ROOT` and `HOST_SSH_SECRETS_DIR` must be absolute host paths corresponding to the directories mounted inside the orchestrator as `INSTANCE_ROOT` and `SSH_SECRETS_DIR`. The manager translates paths before creating agent containers.
+
+When running the backend directly on Windows (for example with `npm run dev`),
+`HOST_INSTANCE_ROOT` is also used as the local instance storage root so provisioned
+files are visible to Docker. Existing instance data is not migrated automatically;
+copy it to the configured host path or recreate the instance.

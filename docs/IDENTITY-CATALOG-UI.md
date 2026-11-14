@@ -19,6 +19,7 @@ network.
 The UI manages identity catalog definitions only:
 - `identity.yaml`
 - `AGENTS.md`
+- `user_data` in `identity.yaml`
 - `opencode.json`
 - `repositories.yaml`
 - `skills/<name>/SKILL.md`
@@ -31,6 +32,13 @@ identity editor and saved in `identity.yaml`. Rows marked as secrets are encrypt
 the separate SQLite vault and represented in the identity file by a `secret://<id>`
 reference. Secret values are never returned by the editor API. `ADMIN_PASSWORD` or
 `ADMIN_SECRET_FILE` is required to save or use secret rows.
+
+The optional **User data** field stores a shell script in `identity.yaml` as
+`user_data`. For each new agent instance, the script runs inside its container once
+on first start, after repository cloning and before OpenCode starts. A non-zero exit
+prevents OpenCode from starting; a container restart retries the script unless it
+completed successfully. Existing instances keep their provisioned identity snapshot
+and do not receive catalog edits.
 
 ## Build
 

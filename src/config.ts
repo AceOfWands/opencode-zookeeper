@@ -52,6 +52,8 @@ const secretsDatabasePath = path.resolve(parsed.data.SECRETS_DATABASE_PATH);
 if (databasePath === secretsDatabasePath) {
   throw new Error("SECRETS_DATABASE_PATH must differ from DATABASE_PATH");
 }
+const configuredInstanceRoot = path.resolve(parsed.data.INSTANCE_ROOT);
+const hostInstanceRoot = path.resolve(parsed.data.HOST_INSTANCE_ROOT ?? parsed.data.INSTANCE_ROOT);
 
 export const config = {
   ...parsed.data,
@@ -60,8 +62,8 @@ export const config = {
   databasePath,
   secretsDatabasePath,
   identityCatalogPath: path.resolve(parsed.data.IDENTITY_CATALOG_PATH),
-  instanceRoot: path.resolve(parsed.data.INSTANCE_ROOT),
-  hostInstanceRoot: path.resolve(parsed.data.HOST_INSTANCE_ROOT ?? parsed.data.INSTANCE_ROOT),
+  instanceRoot: process.platform === "win32" ? hostInstanceRoot : configuredInstanceRoot,
+  hostInstanceRoot,
   hostSshSecretsDir: path.resolve(parsed.data.HOST_SSH_SECRETS_DIR ?? parsed.data.SSH_SECRETS_DIR),
   sshSecretsDir: path.resolve(parsed.data.SSH_SECRETS_DIR)
 };

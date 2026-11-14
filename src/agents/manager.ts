@@ -100,6 +100,15 @@ export class AgentManager {
       this.registry.getOpenCodePassword(id),
       this.environmentSecrets.resolve(identity.manifest.environment ?? {})
     );
+    if (identity.manifest.user_data?.trim()) {
+      const userDataDirectory = path.join(prepared.workspace, ".opencode-zookeeper");
+      await fs.mkdir(userDataDirectory, { recursive: true });
+      await fs.writeFile(path.join(userDataDirectory, "user-data.sh"), identity.manifest.user_data, { mode: 0o644 });
+      if (process.platform !== "win32") await fs.chmod(userDataDirectory, 0o770);
+    }
+    const userDataSetup = identity.manifest.user_data?.trim()
+      ? "set -e; if [ ! -f /workspace/.opencode-zookeeper/user-data-complete ]; then sh /workspace/.opencode-zookeeper/user-data.sh; touch /workspace/.opencode-zookeeper/user-data-complete; fi; "
+      : "";
 
     const containerId = await this.runtime.create({
       name: containerName,
@@ -107,7 +116,7 @@ export class AgentManager {
       env,
       mounts,
       workingDirectory: identity.manifest.runtime?.working_directory ?? "/workspace",
-      command: ["sh", "-lc", `opencode serve --hostname 0.0.0.0 --port ${config.OPENCODE_PORT}`]
+      command: ["sh", "-lc", `${userDataSetup}exec opencode serve --hostname 0.0.0.0 --port ${config.OPENCODE_PORT}`]
     });
     this.registry.update(id, { containerId, status: "starting" });
     await this.runtime.start(containerId);

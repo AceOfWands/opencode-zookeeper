@@ -23,6 +23,7 @@ describe("identity environment persistence", () => {
       name: "Test identity",
       version: "1.0.0",
       instructions: "Test instructions",
+      userData: "#!/bin/sh\necho initialized",
       opencodeConfig: {},
       environment: { OPENAI_API_KEY: "identity-key" },
       repositories: [],
@@ -31,6 +32,7 @@ describe("identity environment persistence", () => {
 
     const identity = await new IdentityCatalog(tempRoot).resolve("test-identity");
     expect(identity.manifest.environment).toEqual({ OPENAI_API_KEY: "identity-key" });
+    expect(identity.manifest.user_data).toBe("#!/bin/sh\necho initialized");
   });
 
   it("writes only a secret URI to the identity manifest", async () => {
