@@ -23,6 +23,10 @@ export class IdentityProvisioner {
     const state = path.join(root, "opencode-state");
     await fs.mkdir(workspace, { recursive: true });
     await fs.mkdir(path.join(state, "config", "opencode", "skills"), { recursive: true });
+    if (process.platform !== "win32") {
+      await fs.chmod(workspace, 0o770);
+      await fs.chmod(state, 0o770);
+    }
 
     // Persist the exact identity version used by this instance. Existing agents must not
     // silently inherit later catalog edits when restarted.

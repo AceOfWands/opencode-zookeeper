@@ -53,6 +53,9 @@ describe("identity environment secrets", () => {
       { key: "TOKEN", value: "private-value", secret: true },
       { key: "HOME", value: "/tmp", secret: false }
     ])).toThrow("HOME is reserved");
+    expect(() => secrets.prepare([
+      { key: "XDG_CACHE_HOME", value: "/tmp", secret: false }
+    ])).toThrow("XDG_CACHE_HOME is reserved");
     expect(vault.listIds()).toEqual([]);
   });
 });

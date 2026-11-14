@@ -4,7 +4,12 @@ import path from "node:path";
 import { z } from "zod";
 import { config } from "../config.js";
 import type { IdentityCatalog } from "./catalog.js";
-import { IdentityEnvironmentSchema, secretIdFromUri, secretUri } from "./environment.js";
+import {
+  IdentityEnvironmentSchema,
+  reservedAgentEnvironmentKeys,
+  secretIdFromUri,
+  secretUri
+} from "./environment.js";
 import type { SecretVault } from "../secrets/vault.js";
 
 const EditorEntrySchema = z.object({
@@ -46,7 +51,7 @@ export class IdentityEnvironmentSecrets {
         const key = entry.key.trim();
         if (keys.has(key)) throw new Error(`Duplicate environment variable: ${key}`);
         keys.add(key);
-        if (["HOME", "OPENCODE_SERVER_PASSWORD"].includes(key)) {
+        if (reservedAgentEnvironmentKeys.some(reservedKey => reservedKey === key)) {
           throw new Error(`${key} is reserved by the agent runtime`);
         }
 

@@ -9,7 +9,7 @@ import { IdentityProvisioner } from "../identity/provisioner.js";
 import { AgentRegistry } from "./registry.js";
 import type { ContainerRuntime, BindMount } from "../runtime/container-runtime.js";
 import { OpenCodeClient } from "../opencode/client.js";
-import { createContainerEnvironment } from "./container-environment.js";
+import { AGENT_HOME, createContainerEnvironment } from "./container-environment.js";
 import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
 import type { SlackGateway } from "../slack/gateway.js";
 
@@ -79,11 +79,11 @@ export class AgentManager {
     };
     const mounts: BindMount[] = [
       { source: toHostPath(prepared.workspace, config.instanceRoot, config.hostInstanceRoot), target: "/workspace" },
-      { source: toHostPath(prepared.state, config.instanceRoot, config.hostInstanceRoot), target: "/home/opencode/.local/share/opencode" }
+      { source: toHostPath(prepared.state, config.instanceRoot, config.hostInstanceRoot), target: `${AGENT_HOME}/.local/share/opencode` }
     ];
     if (prepared.sshKeyPath && identity.manifest.ssh) {
       const hostKeyPath = toHostPath(prepared.sshKeyPath, config.sshSecretsDir, config.hostSshSecretsDir);
-      mounts.push({ source: hostKeyPath, target: identity.manifest.ssh.mount_path ?? "/home/opencode/.ssh/id_ed25519", readOnly: true });
+      mounts.push({ source: hostKeyPath, target: identity.manifest.ssh.mount_path ?? `${AGENT_HOME}/.ssh/id_ed25519`, readOnly: true });
     }
     const env = createContainerEnvironment(
       this.registry.getOpenCodePassword(id),

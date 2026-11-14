@@ -16,6 +16,8 @@ describe("identity environment", () => {
   it("rejects invalid and runtime-reserved variable names", () => {
     expect(IdentityEnvironmentSchema.safeParse({ "BAD-NAME": "value" }).success).toBe(false);
     expect(IdentityEnvironmentSchema.safeParse({ HOME: "/tmp" }).success).toBe(false);
+    expect(IdentityEnvironmentSchema.safeParse({ XDG_CACHE_HOME: "/tmp" }).success).toBe(false);
+    expect(IdentityEnvironmentSchema.safeParse({ TINI_SUBREAPER: "0" }).success).toBe(false);
     expect(IdentityEnvironmentSchema.safeParse({ OPENCODE_SERVER_PASSWORD: "override" }).success).toBe(false);
   });
 
@@ -27,7 +29,9 @@ describe("identity environment", () => {
       OPENAI_API_KEY: "identity-key",
       ANTHROPIC_API_KEY: "anthropic-key",
       CUSTOM_VALUE: "value",
-      HOME: "/home/opencode",
+      HOME: "/home/agent",
+      XDG_CACHE_HOME: "/home/agent/.cache",
+      TINI_SUBREAPER: "1",
       OPENCODE_SERVER_PASSWORD: "server-password"
     });
   });

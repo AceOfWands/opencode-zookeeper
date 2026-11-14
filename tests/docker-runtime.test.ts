@@ -1,12 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PassThrough } from "node:stream";
 
-const { createContainer, getEvents, getImage, pull, followProgress } = vi.hoisted(() => ({
+const {
+  createContainer,
+  getEvents,
+  getImage,
+  pull,
+  followProgress,
+  getNetwork,
+  createNetwork,
+  getContainer
+} = vi.hoisted(() => ({
   createContainer: vi.fn(),
   getEvents: vi.fn(),
   getImage: vi.fn(),
   pull: vi.fn(),
-  followProgress: vi.fn()
+  followProgress: vi.fn(),
+  getNetwork: vi.fn(),
+  createNetwork: vi.fn(),
+  getContainer: vi.fn()
 }));
 
 vi.mock("dockerode", () => ({
@@ -16,6 +28,9 @@ vi.mock("dockerode", () => ({
     getImage = getImage;
     pull = pull;
     modem = { followProgress };
+    getNetwork = getNetwork;
+    createNetwork = createNetwork;
+    getContainer = getContainer;
   }
 }));
 
@@ -28,6 +43,11 @@ describe("DockerRuntime", () => {
     getImage.mockReset().mockReturnValue({ inspect: vi.fn().mockResolvedValue({}) });
     pull.mockReset().mockResolvedValue({});
     followProgress.mockReset().mockImplementation((_stream, callback) => callback(null, []));
+    getNetwork.mockReset().mockReturnValue({ inspect: vi.fn().mockResolvedValue({}), connect: vi.fn() });
+    createNetwork.mockReset();
+    getContainer.mockReset().mockReturnValue({
+      inspect: vi.fn().mockRejectedValue(Object.assign(new Error("No such container"), { statusCode: 404 }))
+    });
   });
 
   it("uses the configured working directory for the container", async () => {
@@ -42,7 +62,8 @@ describe("DockerRuntime", () => {
     });
 
     expect(createContainer).toHaveBeenCalledWith(expect.objectContaining({
-      WorkingDir: "/workspace/project"
+      WorkingDir: "/workspace/project",
+      User: "agent"
     }));
   });
 
@@ -85,6 +106,79 @@ describe("DockerRuntime", () => {
     await runtime.create({ name: "agent-test", image: "test-image", env: {}, mounts: [] });
 
     expect(pull).not.toHaveBeenCalled();
+  });
+
+  it("creates a missing network and connects the orchestrator before creating its container", async () => {
+    vi.stubEnv("HOSTNAME", "orchestrator-id");
+    const missingNetworkError = Object.assign(new Error("No such network"), { statusCode: 404 });
+    const calls: string[] = [];
+    const connect = vi.fn().mockImplementation(async () => calls.push("connect"));
+    getNetwork.mockReturnValue({ inspect: vi.fn().mockRejectedValue(missingNetworkError) });
+    createNetwork.mockImplementation(async options => {
+      calls.push(`create-network:${options.Name}`);
+      return { connect };
+    });
+    getContainer.mockReturnValue({
+      inspect: vi.fn().mockResolvedValue({ Id: "orchestrator-id", NetworkSettings: { Networks: {} } })
+    });
+    createContainer.mockImplementation(async () => {
+      calls.push("create-container");
+      return { id: "container-id" };
+    });
+    const runtime = new DockerRuntime();
+
+    await runtime.create({
+      name: "agent-test",
+      image: "test-image",
+      env: {},
+      mounts: [],
+      network: "slack-agent-net"
+    });
+
+    expect(createNetwork).toHaveBeenCalledWith({
+      Name: "slack-agent-net",
+      Driver: "bridge",
+      CheckDuplicate: true
+    });
+    expect(connect).toHaveBeenCalledWith({ Container: "orchestrator-id" });
+    expect(calls).toEqual(["create-network:slack-agent-net", "connect", "create-container"]);
+  });
+
+  it("publishes the agent port only on loopback when the backend runs on the host", async () => {
+    vi.stubEnv("HOSTNAME", "host-process");
+    const runtime = new DockerRuntime();
+
+    await runtime.create({
+      name: "agent-test",
+      image: "test-image",
+      env: {},
+      mounts: [],
+      network: "slack-agent-net"
+    });
+
+    expect(createContainer).toHaveBeenCalledWith(expect.objectContaining({
+      ExposedPorts: { [`${4096}/tcp`]: {} },
+      HostConfig: expect.objectContaining({
+        PortBindings: { [`${4096}/tcp`]: [{ HostIp: "127.0.0.1", HostPort: "0" }] }
+      })
+    }));
+  });
+
+  it("uses the loopback host port when resolving an agent endpoint from the host", async () => {
+    vi.stubEnv("HOSTNAME", "host-process");
+    getContainer.mockImplementation(id => ({
+      inspect: vi.fn().mockImplementation(async () => {
+        if (id === "host-process") throw Object.assign(new Error("No such container"), { statusCode: 404 });
+        return {
+          NetworkSettings: {
+            Ports: { [`${4096}/tcp`]: [{ HostIp: "127.0.0.1", HostPort: "49152" }] }
+          }
+        };
+      })
+    }));
+    const runtime = new DockerRuntime();
+
+    await expect(runtime.endpointFor("agent-id", 4096)).resolves.toBe("http://127.0.0.1:49152");
   });
 
   it("translates Docker lifecycle events into container status updates", async () => {

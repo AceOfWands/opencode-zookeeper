@@ -83,7 +83,7 @@ files:
   opencode: opencode.json
 ssh:
   key_ref: github-readonly
-  mount_path: /home/opencode/.ssh/id_ed25519
+  mount_path: /home/agent/.ssh/id_ed25519
   read_only: true
 repositories:
   - url: https://github.com/example/service.git
@@ -105,7 +105,7 @@ environment:
 
 `runtime.working_directory` is the absolute directory inside the agent container from which the OpenCode server is launched. It defaults to `/workspace`.
 
-`environment` is an optional map of variable names to string values. These values are injected into containers created from the identity. The editor's **Secret** checkbox stores a value in the encrypted vault and writes only a `secret://<id>` reference into this map. Existing agent instances keep their identity snapshot; changes apply to new instances. `HOME` and `OPENCODE_SERVER_PASSWORD` are reserved by the runtime.
+`environment` is an optional map of variable names to string values. These values are injected into containers created from the identity. The editor's **Secret** checkbox stores a value in the encrypted vault and writes only a `secret://<id>` reference into this map. Existing agent instances keep their identity snapshot; changes apply to new instances. `HOME`, `XDG_CACHE_HOME`, `TINI_SUBREAPER` and `OPENCODE_SERVER_PASSWORD` are reserved by the runtime.
 
 The identity editor also lets you mark variables as secrets. Secret values are stored as AES-256-GCM ciphertext in the separate `SECRETS_DATABASE_PATH` SQLite vault; SQLite metadata such as secret IDs is not itself encrypted. The encryption key is derived with scrypt from the effective orchestrator admin password (`ADMIN_PASSWORD` or `ADMIN_SECRET_FILE`). The identity manifest stores only a `secret://<id>` reference, and the editor never returns stored values. Existing plain values are not migrated automatically: mark them as secrets and save the identity, then delete and recreate existing agents to remove plaintext from their old snapshots. Agent containers still receive resolved values as environment variables, which Docker can expose through container inspection. Changing the admin password without re-encrypting the vault with the old and new passwords makes startup fail; no automatic password-rotation command is provided.
 
@@ -123,7 +123,7 @@ repositories:
 
 The default profile is intentionally restrictive. `bash` is denied, edits require approval and external directories are denied. Adjust permissions only for trusted identities. The example is validated as JSON by this app but must also be checked against the OpenCode schema for the pinned image version.
 
-OpenCode HTTP API is accessed internally from the orchestrator using `opencode serve`. Each agent uses a unique `OPENCODE_SERVER_PASSWORD` with HTTP Basic authentication. No OpenCode port is published on the host.
+OpenCode HTTP API is accessed internally from the orchestrator using `opencode serve`. Each agent uses a unique `OPENCODE_SERVER_PASSWORD` with HTTP Basic authentication. When the orchestrator runs in Docker, no OpenCode port is published on the host; when it runs directly on the host, each agent gets an ephemeral port bound only to `127.0.0.1`.
 
 The OpenCode API is version-sensitive. This implementation uses `/global/health`, `/session`, `/session/:id/message`, `/session/:id/prompt_async`, `/session/:id/message` and `/event`. Review `GET /doc` for the exact OpenAPI contract in the deployed image.
 

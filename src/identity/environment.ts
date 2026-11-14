@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 const secretUriPattern = /^secret:\/\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+export const reservedAgentEnvironmentKeys = [
+  "HOME",
+  "XDG_CACHE_HOME",
+  "TINI_SUBREAPER",
+  "OPENCODE_SERVER_PASSWORD"
+] as const;
 
 export function secretIdFromUri(value: string): string | undefined {
   return secretUriPattern.exec(value)?.[1];
@@ -20,7 +26,7 @@ export const IdentityEnvironmentSchema = z.record(
   if (Object.keys(environment).length > 50) {
     context.addIssue({ code: "custom", message: "An identity can define at most 50 environment variables" });
   }
-  for (const key of ["HOME", "OPENCODE_SERVER_PASSWORD"]) {
+  for (const key of reservedAgentEnvironmentKeys) {
     if (key in environment) {
       context.addIssue({ code: "custom", message: `${key} is reserved by the agent runtime` });
     }

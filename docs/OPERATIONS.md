@@ -14,6 +14,10 @@ If it is not compatible, build a dedicated agent image from an official OpenCode
 
 Before creating an agent container, the orchestrator checks whether its configured image is available locally and pulls it if missing. The first agent creation therefore needs registry access when the image has not already been downloaded.
 
+Before creating an agent container, the orchestrator also verifies the configured `CONTAINER_NETWORK`. If it is missing, it creates a bridge network and connects itself when running inside Docker. When the backend runs directly on the host, each agent's OpenCode port is published on an ephemeral `127.0.0.1` port instead. Networks requiring a non-bridge driver or custom options must be created ahead of time; the orchestrator must have permission to create/connect Docker networks.
+
+Agent containers run as the image's native `agent` account, with `HOME=/home/agent` and `XDG_CACHE_HOME=/home/agent/.cache`. The workspace and OpenCode state bind mounts are writable by that account; on POSIX hosts their directories are group-writable. Do not override the container user with host UID/GID values or run OpenCode as root. `TINI_SUBREAPER=1` enables child reaping when the image's Tini entrypoint is not PID 1.
+
 ## Docker socket
 
 The socket mount grants near-root control over the host. A read-only bind mount of the socket does not make the Docker API read-only. Restrict who can call the orchestrator's management API, keep it on a private network, and consider a narrowly scoped socket proxy if you need a stronger boundary.

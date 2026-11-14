@@ -1,4 +1,5 @@
 import Docker from "dockerode";
+import fs from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
@@ -8,6 +9,10 @@ const managedContainerLabel = "com.example.slack-agent-orchestrator";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasStatusCode(error: unknown, statusCode: number): boolean {
+  return typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === statusCode;
 }
 
 function destroyEventStream(stream: NodeJS.ReadableStream): void {
@@ -44,21 +49,96 @@ function bytes(value: string): number {
 export class DockerRuntime implements ContainerRuntime {
   private docker = new Docker({ socketPath: config.DOCKER_SOCKET_PATH });
   private imagePreparations = new Map<string, Promise<void>>();
+  private networkPreparations = new Map<string, Promise<void>>();
+  private orchestratorContainerIdPromise?: Promise<string | undefined>;
 
   async create(spec: CreateContainerSpec): Promise<string> {
+    const network = spec.network ?? config.CONTAINER_NETWORK ?? "bridge";
+    const orchestratorContainerId = await this.orchestratorContainerId();
+    await this.ensureNetwork(network, orchestratorContainerId);
     await this.ensureImage(spec.image);
     const binds = spec.mounts.map((m: BindMount) => `${m.source}:${m.target}${m.readOnly ? ":ro" : ""}`);
+    const port = `${config.OPENCODE_PORT}/tcp`;
+    const hostPortBindings = orchestratorContainerId
+      ? undefined
+      : { [port]: [{ HostIp: "127.0.0.1", HostPort: "0" }] };
     const container = await this.docker.createContainer({
-      Image: spec.image, name: spec.name, Env: Object.entries(spec.env).map(([k,v]) => `${k}=${v}`),
+      Image: spec.image, User: "agent", name: spec.name, Env: Object.entries(spec.env).map(([k,v]) => `${k}=${v}`),
       Cmd: spec.command, WorkingDir: spec.workingDirectory ?? "/workspace",
+      ExposedPorts: hostPortBindings ? { [port]: {} } : undefined,
       HostConfig: {
         Binds: binds, Memory: bytes(spec.memory ?? config.AGENT_MEMORY_LIMIT),
-        NanoCpus: spec.nanoCpus ?? config.AGENT_NANO_CPUS, NetworkMode: spec.network ?? config.CONTAINER_NETWORK ?? "bridge",
+        NanoCpus: spec.nanoCpus ?? config.AGENT_NANO_CPUS, NetworkMode: network,
+        PortBindings: hostPortBindings,
         SecurityOpt: ["no-new-privileges:true"], CapDrop: ["ALL"], PidsLimit: 256, Init: true
       },
       Labels: { [managedContainerLabel]: "true" }
     });
     return container.id;
+  }
+
+  private orchestratorContainerId(): Promise<string | undefined> {
+    if (!this.orchestratorContainerIdPromise) {
+      this.orchestratorContainerIdPromise = this.findOrchestratorContainerId();
+    }
+    return this.orchestratorContainerIdPromise;
+  }
+
+  private async findOrchestratorContainerId(): Promise<string | undefined> {
+    let candidate = process.env.HOSTNAME?.trim();
+    if (!candidate) {
+      try {
+        candidate = (await fs.readFile("/etc/hostname", "utf8")).trim();
+      } catch (error) {
+        if (!isRecord(error) || error.code !== "ENOENT") throw error;
+      }
+    }
+    if (!candidate) return undefined;
+    try {
+      return (await this.docker.getContainer(candidate).inspect()).Id;
+    } catch (error) {
+      if (hasStatusCode(error, 404)) return undefined;
+      throw error;
+    }
+  }
+
+  private async ensureNetwork(name: string, orchestratorContainerId?: string): Promise<void> {
+    if (name === "bridge" || name === "host" || name === "none" || name.startsWith("container:")) return;
+    let preparation = this.networkPreparations.get(name);
+    if (!preparation) {
+      preparation = this.createOrConnectNetwork(name, orchestratorContainerId);
+      this.networkPreparations.set(name, preparation);
+    }
+    try {
+      await preparation;
+    } finally {
+      if (this.networkPreparations.get(name) === preparation) this.networkPreparations.delete(name);
+    }
+  }
+
+  private async createOrConnectNetwork(name: string, orchestratorContainerId?: string): Promise<void> {
+    let network = this.docker.getNetwork(name);
+    try {
+      await network.inspect();
+    } catch (error) {
+      if (!hasStatusCode(error, 404)) throw error;
+      logger.info({ network: name }, "Agent network is missing; creating a bridge network");
+      try {
+        network = await this.docker.createNetwork({ Name: name, Driver: "bridge", CheckDuplicate: true });
+      } catch (createError) {
+        if (!hasStatusCode(createError, 409)) throw createError;
+        network = this.docker.getNetwork(name);
+        await network.inspect();
+      }
+    }
+
+    if (!orchestratorContainerId) {
+      logger.info({ network: name }, "Orchestrator runs on the host; agent containers will use loopback-published ports");
+      return;
+    }
+    if (Object.hasOwn((await this.docker.getContainer(orchestratorContainerId).inspect()).NetworkSettings?.Networks ?? {}, name)) return;
+    await network.connect({ Container: orchestratorContainerId });
+    logger.info({ network: name, containerId: orchestratorContainerId }, "Connected orchestrator to agent network");
   }
 
   private async ensureImage(image: string): Promise<void> {
@@ -79,9 +159,7 @@ export class DockerRuntime implements ContainerRuntime {
       await this.docker.getImage(image).inspect();
       return;
     } catch (error) {
-      if (typeof error !== "object" || error === null || !("statusCode" in error) || error.statusCode !== 404) {
-        throw error;
-      }
+      if (!hasStatusCode(error, 404)) throw error;
     }
 
     logger.info({ image }, "Agent image is missing; pulling it before container creation");
@@ -192,6 +270,12 @@ export class DockerRuntime implements ContainerRuntime {
   }
   async endpointFor(id: string, port: number): Promise<string> {
     const info = await this.docker.getContainer(id).inspect();
+    if (!await this.orchestratorContainerId()) {
+      const bindings = info.NetworkSettings.Ports?.[`${port}/tcp`];
+      const hostPort = bindings?.find(binding => binding.HostPort)?.HostPort;
+      if (!hostPort) throw new Error(`Container port ${port} is not published to the host`);
+      return `http://127.0.0.1:${hostPort}`;
+    }
     const networks = info.NetworkSettings.Networks ?? {};
     const ip = Object.values(networks).map(n => n.IPAddress).find(Boolean);
     if (!ip) throw new Error("Container has no reachable IP. Put orchestrator and agent containers on a shared user-defined network.");
