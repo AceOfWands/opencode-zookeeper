@@ -4,12 +4,13 @@ The orchestrator serves an identity-management UI at `/` on the existing HTTP po
 
 ## Authentication
 
-When `ADMIN_PASSWORD` is configured, the UI prompts for that token and keeps it in
+When `ADMIN_PASSWORD` or `ADMIN_SECRET_FILE` is configured, the UI prompts for the
+effective orchestrator password and keeps it in
 `sessionStorage` for the lifetime of the browser tab. The token is sent in the
 `Authorization: Bearer ...` header. `/health` remains public; the UI API and existing
 administrative API endpoints require authentication.
 
-If `ADMIN_PASSWORD` is not configured, the API remains unauthenticated as in the
+If neither setting is configured, the API remains unauthenticated as in the
 original application. Set a strong token before exposing the service beyond a trusted
 network.
 
@@ -26,9 +27,10 @@ It does not manage running agent instances. Existing provisioned instances retai
 identity snapshot and workspace contents.
 
 Identity-specific container environment variables are edited as key/value rows in the
-identity editor and saved in `identity.yaml`. They are injected when future instances
-start. Values are stored in plaintext
-in the catalog and instance snapshots; protect access accordingly.
+identity editor and saved in `identity.yaml`. Rows marked as secrets are encrypted in
+the separate SQLite vault and represented in the identity file by a `secret://<id>`
+reference. Secret values are never returned by the editor API. `ADMIN_PASSWORD` or
+`ADMIN_SECRET_FILE` is required to save or use secret rows.
 
 ## Build
 

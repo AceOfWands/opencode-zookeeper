@@ -31,6 +31,9 @@ interface Skill {
 interface EnvironmentVariable {
   key: string;
   value: string;
+  secret: boolean;
+  secretId?: string;
+  secretConfigured?: boolean;
 }
 
 interface EditableIdentity {
@@ -40,7 +43,7 @@ interface EditableIdentity {
   version: string;
   instructions: string;
   opencodeConfig: Record<string, unknown>;
-  environment: Record<string, string>;
+  environment: EnvironmentVariable[];
   ssh?: {
     key_ref: string;
     mount_path?: string;
@@ -81,7 +84,7 @@ interface IdentityPayload {
   version: string;
   instructions: string;
   opencodeConfig: Record<string, unknown>;
-  environment: Record<string, string>;
+  environment: EnvironmentVariable[];
   repositories: Array<{ url: string; branch?: string; destination: string }>;
   skills: Skill[];
   runtime: { working_directory: string };
@@ -108,7 +111,7 @@ function createDraft(identity?: EditableIdentity): IdentityDraft {
     version: identity?.version ?? "1.0.0",
     instructions: identity?.instructions ?? "",
     opencodeConfig: JSON.stringify(identity?.opencodeConfig ?? {}, null, 2),
-    environment: Object.entries(identity?.environment ?? {}).map(([key, value]) => ({ key, value })),
+    environment: identity?.environment.map(variable => ({ ...variable })) ?? [],
     sshKeyRef: identity?.ssh?.key_ref ?? "",
     sshMountPath: identity?.ssh?.mount_path ?? "",
     sshReadOnly: identity?.ssh?.read_only !== false,
@@ -254,7 +257,7 @@ export default function App() {
       version: "1.0.0",
       instructions: "# Agent instructions\n\nDescribe the role, responsibilities and working principles of this agent.",
       opencodeConfig: {},
-      environment: {},
+      environment: [],
       repositories: [],
       skills: [],
       fingerprint: ""
@@ -275,18 +278,30 @@ export default function App() {
       if (!isRecord(opencodeConfig)) {
         throw new Error("OpenCode configuration must be a JSON object");
       }
-      const environmentValues = new Map<string, string>();
+      const environment: EnvironmentVariable[] = [];
+      const environmentKeys = new Set<string>();
       for (const variable of draft.environment) {
         const key = variable.key.trim();
-        if (!key && !variable.value) continue;
+        if (!key && !variable.value && !variable.secret && !variable.secretId) continue;
         if (!key) throw new Error("Every environment variable needs a key");
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
           throw new Error(`Invalid environment variable name: ${key}`);
         }
-        if (environmentValues.has(key)) throw new Error(`Duplicate environment variable: ${key}`);
-        environmentValues.set(key, variable.value);
+        if (environmentKeys.has(key)) throw new Error(`Duplicate environment variable: ${key}`);
+        environmentKeys.add(key);
+        if (variable.secret && !variable.secretId && !variable.value) {
+          throw new Error(`Enter a value for new secret variable ${key}`);
+        }
+        if (!variable.secret && variable.secretId && !variable.value) {
+          throw new Error(`Enter a value for ${key} before removing its secret status`);
+        }
+        environment.push({
+          key,
+          value: variable.value,
+          secret: variable.secret,
+          ...(variable.secretId ? { secretId: variable.secretId } : {})
+        });
       }
-      const environment = Object.fromEntries(environmentValues);
       if (!draft.name.trim() || !draft.version.trim() || !draft.instructions.trim()) {
         throw new Error("Name, version and instructions are required");
       }
@@ -360,6 +375,9 @@ export default function App() {
     copy.id = newId;
     copy.name = `${copy.name} (copy)`;
     copy.version = "1.0.0";
+    copy.environment = copy.environment.map(variable => variable.secret
+      ? { ...variable, value: "", secretId: undefined, secretConfigured: false }
+      : variable);
     setSelectedId(null);
     setOriginal(null);
     setCreating(true);
@@ -545,9 +563,9 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
     ));
   };
 
-  const updateEnvironment = (index: number, key: keyof EnvironmentVariable, value: string) => {
+  const updateEnvironment = (index: number, patch: Partial<EnvironmentVariable>) => {
     setField("environment", draft.environment.map((variable, current) =>
-      current === index ? { ...variable, [key]: value } : variable
+      current === index ? { ...variable, ...patch } : variable
     ));
   };
 
@@ -577,25 +595,39 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
         <div className="mb-4">
           <h2 className="font-semibold">Container environment</h2>
           <p className="mt-1 text-sm text-slate-400">Variables injected when a new agent container starts.</p>
-          <p className="mt-2 text-xs text-amber-300">Values are stored in plaintext in the identity catalog and instance snapshots. Restrict access; do not use this for secrets unless that storage is acceptable.</p>
+          <p className="mt-2 text-xs text-amber-300">Secret values are encrypted in a separate SQLite vault. They are never returned to the editor; leave a stored secret's value blank to keep it. The agent still receives the value as an environment variable.</p>
         </div>
         <div className="space-y-2">
           {draft.environment.map((variable, index) => (
-            <div key={index} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+            <div key={index} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto_auto]">
               <input
                 aria-label={`Environment variable ${index + 1} key`}
                 value={variable.key}
-                onChange={event => updateEnvironment(index, "key", event.currentTarget.value)}
+                onChange={event => updateEnvironment(index, { key: event.currentTarget.value })}
                 className="field"
                 placeholder="OPENAI_API_KEY"
               />
               <input
                 aria-label={`Environment variable ${index + 1} value`}
+                type={variable.secret ? "password" : "text"}
+                autoComplete={variable.secret ? "new-password" : "off"}
                 value={variable.value}
-                onChange={event => updateEnvironment(index, "value", event.currentTarget.value)}
+                onChange={event => updateEnvironment(index, { value: event.currentTarget.value })}
                 className="field"
-                placeholder="Value"
+                placeholder={variable.secret
+                  ? variable.secretConfigured ? "Stored (blank keeps current value)" : "Enter secret value"
+                  : "Value"}
               />
+              <label className="flex items-center gap-2 px-2 text-sm text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={variable.secret}
+                  onChange={event => updateEnvironment(index, { secret: event.currentTarget.checked })}
+                  className="accent-indigo-500"
+                  aria-label={`Treat environment variable ${index + 1} as a secret`}
+                />
+                Secret
+              </label>
               <button
                 type="button"
                 onClick={() => setField("environment", draft.environment.filter((_, current) => current !== index))}
@@ -608,7 +640,7 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
         </div>
         <button
           type="button"
-          onClick={() => setField("environment", [...draft.environment, { key: "", value: "" }])}
+          onClick={() => setField("environment", [...draft.environment, { key: "", value: "", secret: false }])}
           className={`mt-3 ${buttonClass}`}
         >
           + Add variable

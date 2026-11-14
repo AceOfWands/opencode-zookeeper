@@ -10,9 +10,20 @@ import { SlackGateway } from "./slack/gateway.js";
 import { AgentScheduler } from "./scheduler.js";
 import { buildHttpServer } from "./http/server.js";
 import { closeDatabase } from "./db.js";
+import { SecretVault } from "./secrets/vault.js";
+import { IdentityEnvironmentSecrets } from "./identity/environment-secrets.js";
 
 await fs.mkdir(config.instanceRoot, { recursive: true });
 const catalog = new IdentityCatalog();
+const secretVault = config.ADMIN_PASSWORD
+  ? new SecretVault(config.secretsDatabasePath, config.ADMIN_PASSWORD)
+  : undefined;
+const environmentSecrets = new IdentityEnvironmentSecrets(secretVault);
+try {
+  await environmentSecrets.prune(catalog);
+} catch (error) {
+  logger.warn({ error }, "Could not prune unused identity secrets during startup");
+}
 const registry = new AgentRegistry();
 const runtime = new DockerRuntime();
 let manager!: AgentManager;
@@ -22,10 +33,10 @@ const slack = new SlackGateway(registry, catalog, async (instanceId, text, chann
 }, (identityId, displayName) => manager.create(identityId, displayName),
 channelId => manager.stopByChannel(channelId),
 channelId => manager.destroyByChannel(channelId));
-manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, slack);
+manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, slack, environmentSecrets);
 
 await slack.start();
-const server = buildHttpServer(catalog, manager, registry);
+const server = buildHttpServer(catalog, manager, registry, environmentSecrets);
 await server.listen({ port: config.PORT, host: "0.0.0.0" });
 logger.info({ port: config.PORT, runtime: config.CONTAINER_RUNTIME }, "Orchestrator HTTP API listening");
 
@@ -44,6 +55,7 @@ async function shutdown(signal: string) {
   stopWatchingContainerEvents();
   await server.close();
   await slack.stop();
+  secretVault?.close();
   closeDatabase();
   process.exit(0);
 }

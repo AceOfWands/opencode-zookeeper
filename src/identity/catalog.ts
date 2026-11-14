@@ -60,6 +60,8 @@ async function readJson(file: string): Promise<Record<string, unknown>> {
 export class IdentityCatalog {
   constructor(private readonly root = config.identityCatalogPath) {}
 
+  get rootPath(): string { return this.root; }
+
   async list(): Promise<Array<{ id: string; name: string; version: string; description?: string }>> {
     const base = path.join(this.root, "identities");
     await fs.mkdir(base, { recursive: true });

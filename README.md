@@ -26,12 +26,12 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 
 1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`. Enable Interactivity & Shortcuts and register the `/identities` and `/agent-create` slash commands; with Socket Mode, no public request URL is needed.
 2. Configure bot scopes: `chat:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `users:read`, `app_mentions:read`. Subscribe to `message.channels`, `message.groups`, `channel_archive`, `channel_deleted` and `group_deleted`. Reinstall the app after changing scopes. Slack's Events API does not deliver the private-channel `group_archive` event; private-channel archives are therefore ignored.
-3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID, provider credentials and a random `ADMIN_PASSWORD` (at least 24 characters).
+3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID and a random `ADMIN_PASSWORD` (at least 24 characters). Alternatively, unset `ADMIN_PASSWORD`, set `ADMIN_SECRET_FILE=/run/admin-secrets/admin-password`, place the password in `secrets/admin/admin-password`, and configure `HOST_ADMIN_SECRETS_DIR` to its host directory. If both password settings are supplied, `ADMIN_PASSWORD` takes precedence.
 4. Add an identity under `identity-catalog/identities/`.
 5. Set `HOST_INSTANCE_ROOT` and `HOST_SSH_SECRETS_DIR` in `.env` to absolute paths on the Docker/Podman host. This is essential: bind mount source paths are resolved by the host daemon, not by the orchestrator container. The defaults in `.env.example` are placeholders.
 6. Start:
    ```bash
-   mkdir -p data instances secrets/ssh
+   mkdir -p data instances secrets/ssh secrets/admin
    sudo chown -R 1000:1000 data instances
    docker compose build
    docker compose up -d
@@ -100,12 +100,14 @@ autonomy:
     Review the current context and decide whether there is a useful,
     non-disruptive update for the human. If not, do not send anything.
 environment:
-  OPENAI_API_KEY: identity-specific-key
+  CUSTOM_API_ENDPOINT: https://api.example.test
 ```
 
 `runtime.working_directory` is the absolute directory inside the agent container from which the OpenCode server is launched. It defaults to `/workspace`.
 
-`environment` is an optional map of variable names to string values. These values are injected into containers created from the identity. Existing agent instances keep their identity snapshot; changes apply to new instances. Values are stored in plaintext in the identity catalog and instance snapshots, so restrict filesystem and admin-UI access and avoid using this for secrets unless that storage is acceptable. `HOME` and `OPENCODE_SERVER_PASSWORD` are reserved by the runtime.
+`environment` is an optional map of variable names to string values. These values are injected into containers created from the identity. The editor's **Secret** checkbox stores a value in the encrypted vault and writes only a `secret://<id>` reference into this map. Existing agent instances keep their identity snapshot; changes apply to new instances. `HOME` and `OPENCODE_SERVER_PASSWORD` are reserved by the runtime.
+
+The identity editor also lets you mark variables as secrets. Secret values are stored as AES-256-GCM ciphertext in the separate `SECRETS_DATABASE_PATH` SQLite vault; SQLite metadata such as secret IDs is not itself encrypted. The encryption key is derived with scrypt from the effective orchestrator admin password (`ADMIN_PASSWORD` or `ADMIN_SECRET_FILE`). The identity manifest stores only a `secret://<id>` reference, and the editor never returns stored values. Existing plain values are not migrated automatically: mark them as secrets and save the identity, then delete and recreate existing agents to remove plaintext from their old snapshots. Agent containers still receive resolved values as environment variables, which Docker can expose through container inspection. Changing the admin password without re-encrypting the vault with the old and new passwords makes startup fail; no automatic password-rotation command is provided.
 
 SSH keys are never stored in the identity catalog. `key_ref` resolves to a file under `SSH_SECRETS_DIR` (default `/run/secrets/ssh`). For SSH-style Git URLs, the provisioner uses the key for cloning. If `ssh.mount_runtime: true`, the same key is additionally mounted read-only into the agent container. A read-only mount does not prevent reading or exfiltration: use a dedicated, read-only deploy key and strict egress controls. Configure known_hosts in the orchestrator environment; host key checking is strict.
 

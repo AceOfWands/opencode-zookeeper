@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
@@ -5,6 +6,7 @@ const EnvSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.string().default("info"),
   DATABASE_PATH: z.string().default("./data/orchestrator.sqlite"),
+  SECRETS_DATABASE_PATH: z.string().default("./data/identity-secrets.sqlite"),
   IDENTITY_CATALOG_PATH: z.string().default("./identity-catalog"),
   INSTANCE_ROOT: z.string().default("./instances"),
   HOST_INSTANCE_ROOT: z.string().optional(),
@@ -25,7 +27,8 @@ const EnvSchema = z.object({
   SLACK_SIGNING_SECRET: z.string().optional(),
   SLACK_OWNER_USER_ID: z.string().optional(),
   SLACK_CHANNEL_PREFIX: z.string().default("agent"),
-  ADMIN_PASSWORD: z.string().min(24).optional()
+  ADMIN_PASSWORD: z.string().min(24).optional(),
+  ADMIN_SECRET_FILE: z.string().min(1).optional()
 });
 
 const parsed = EnvSchema.safeParse(process.env);
@@ -33,10 +36,29 @@ if (!parsed.success) {
   throw new Error(`Invalid environment: ${parsed.error.message}`);
 }
 
+function readAdminSecretFile(file: string): string {
+  const resolved = path.resolve(file);
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) throw new Error("ADMIN_SECRET_FILE must point to a regular file");
+  const password = fs.readFileSync(resolved, "utf8").replace(/\r?\n$/, "");
+  if (password.length < 24) throw new Error("ADMIN_SECRET_FILE must contain at least 24 characters");
+  return password;
+}
+
+const adminPassword = parsed.data.ADMIN_PASSWORD
+  ?? (parsed.data.ADMIN_SECRET_FILE ? readAdminSecretFile(parsed.data.ADMIN_SECRET_FILE) : undefined);
+const databasePath = path.resolve(parsed.data.DATABASE_PATH);
+const secretsDatabasePath = path.resolve(parsed.data.SECRETS_DATABASE_PATH);
+if (databasePath === secretsDatabasePath) {
+  throw new Error("SECRETS_DATABASE_PATH must differ from DATABASE_PATH");
+}
+
 export const config = {
   ...parsed.data,
+  ADMIN_PASSWORD: adminPassword,
   autonomyEnabled: parsed.data.AUTONOMY_ENABLED.toLowerCase() === "true",
-  databasePath: path.resolve(parsed.data.DATABASE_PATH),
+  databasePath,
+  secretsDatabasePath,
   identityCatalogPath: path.resolve(parsed.data.IDENTITY_CATALOG_PATH),
   instanceRoot: path.resolve(parsed.data.INSTANCE_ROOT),
   hostInstanceRoot: path.resolve(parsed.data.HOST_INSTANCE_ROOT ?? parsed.data.INSTANCE_ROOT),

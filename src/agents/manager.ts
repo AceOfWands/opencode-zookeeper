@@ -10,6 +10,7 @@ import { AgentRegistry } from "./registry.js";
 import type { ContainerRuntime, BindMount } from "../runtime/container-runtime.js";
 import { OpenCodeClient } from "../opencode/client.js";
 import { createContainerEnvironment } from "./container-environment.js";
+import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
 import type { SlackGateway } from "../slack/gateway.js";
 
 interface InstanceState {
@@ -33,13 +34,15 @@ export class AgentManager {
     private readonly provisioner: IdentityProvisioner,
     private readonly runtime: ContainerRuntime,
     private readonly registry: AgentRegistry,
-    private readonly slack: SlackGateway
+    private readonly slack: SlackGateway,
+    private readonly environmentSecrets: IdentityEnvironmentSecrets
   ) {}
 
   private stateFile(id: string): string { return path.join(config.instanceRoot, id, "instance-state.json"); }
 
   async create(identityId: string, displayName: string): Promise<AgentInstance> {
     const identity = await this.catalog.resolve(identityId);
+    this.environmentSecrets.resolve(identity.manifest.environment ?? {});
     this.registry.registerIdentity({
       id: identity.manifest.id, version: identity.manifest.version, name: identity.manifest.name,
       description: identity.manifest.description, root: identity.root, fingerprint: identity.fingerprint
@@ -84,7 +87,7 @@ export class AgentManager {
     }
     const env = createContainerEnvironment(
       this.registry.getOpenCodePassword(id),
-      identity.manifest.environment
+      this.environmentSecrets.resolve(identity.manifest.environment ?? {})
     );
 
     const containerId = await this.runtime.create({

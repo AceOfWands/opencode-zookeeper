@@ -3,18 +3,48 @@ import fastifyStatic from "@fastify/static";
 import path from "node:path";
 import { z } from "zod";
 import { config } from "../config.js";
+import { logger } from "../logger.js";
 import type { IdentityCatalog } from "../identity/catalog.js";
 import { IdentityCatalogWriter } from "../identity/catalog-writer.js";
 import { IdentityCatalogEditor } from "../identity/catalog-editor.js";
+import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
 import type { AgentManager } from "../agents/manager.js";
 import type { AgentRegistry } from "../agents/registry.js";
 
 const frontendRoot = path.resolve(process.cwd(), "frontend", "dist");
 
-export function buildHttpServer(catalog: IdentityCatalog, manager: AgentManager, registry: AgentRegistry) {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function withEnvironment(body: unknown, environment: Record<string, string>): Record<string, unknown> {
+  if (!isRecord(body)) throw new Error("Identity body must be an object");
+  return { ...body, environment };
+}
+
+export function buildHttpServer(
+  catalog: IdentityCatalog,
+  manager: AgentManager,
+  registry: AgentRegistry,
+  environmentSecrets: IdentityEnvironmentSecrets
+) {
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
   const writer = new IdentityCatalogWriter();
-  const editor = new IdentityCatalogEditor(catalog);
+  const editor = new IdentityCatalogEditor(catalog, environmentSecrets);
+  const persistIdentity = async (
+    body: unknown,
+    write: (payload: Record<string, unknown>) => Promise<void>
+  ): Promise<void> => {
+    if (!isRecord(body)) throw new Error("Identity body must be an object");
+    const prepared = environmentSecrets.prepare(body.environment);
+    try {
+      await write(withEnvironment(body, prepared.environment));
+    } catch (error) {
+      try { environmentSecrets.rollback(prepared.createdSecretIds); }
+      catch (cleanupError) { logger.error({ error: cleanupError }, "Could not roll back new identity secrets"); }
+      throw error;
+    }
+  };
 
   app.addHook("onRequest", async (request, reply) => {
     const pathname = request.url.split("?")[0];
@@ -45,16 +75,16 @@ export function buildHttpServer(catalog: IdentityCatalog, manager: AgentManager,
   });
   app.post("/api/identities", async (request, reply) => {
     try {
-      await writer.create(request.body);
-      const body = request.body as { id?: string };
-      return reply.code(201).send({ success: true, id: body.id });
+      await persistIdentity(request.body, payload => writer.create(payload));
+      const id = isRecord(request.body) && typeof request.body.id === "string" ? request.body.id : undefined;
+      return reply.code(201).send({ success: true, id });
     } catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
   app.put("/api/identities/:id", async (request, reply) => {
     try {
       const { id } = request.params as { id: string };
       const current = await catalog.resolve(id);
-      await writer.update(id, request.body, current.fingerprint);
+      await persistIdentity(request.body, payload => writer.update(id, payload, current.fingerprint));
       return { success: true, id };
     } catch (error) {
       const message = String(error);
@@ -83,6 +113,7 @@ export function buildHttpServer(catalog: IdentityCatalog, manager: AgentManager,
     try {
       const { id } = request.params as { id: string };
       const identity = await catalog.resolve(id);
+      environmentSecrets.resolve(identity.manifest.environment ?? {});
       return { valid: true, id, version: identity.manifest.version, fingerprint: identity.fingerprint };
     } catch (error) { return reply.code(400).send({ valid: false, error: String(error) }); }
   });

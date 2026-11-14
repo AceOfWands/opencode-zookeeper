@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import yaml from "js-yaml";
 import { IdentityCatalog } from "./catalog.js";
+import { IdentityEnvironmentSecrets, type EnvironmentEditorEntry } from "./environment-secrets.js";
 
 export interface EditableIdentity {
   id: string;
@@ -10,7 +11,7 @@ export interface EditableIdentity {
   version: string;
   instructions: string;
   opencodeConfig: Record<string, unknown>;
-  environment: Record<string, string>;
+  environment: EnvironmentEditorEntry[];
   ssh?: { key_ref: string; mount_path?: string; read_only?: boolean; mount_runtime?: boolean };
   repositories: Array<{ url: string; branch?: string; destination: string }>;
   skills: Array<{ name: string; content: string }>;
@@ -20,7 +21,10 @@ export interface EditableIdentity {
 }
 
 export class IdentityCatalogEditor {
-  constructor(private readonly catalog: IdentityCatalog) {}
+  constructor(
+    private readonly catalog: IdentityCatalog,
+    private readonly environmentSecrets: IdentityEnvironmentSecrets
+  ) {}
 
   async get(id: string): Promise<EditableIdentity> {
     const resolved = await this.catalog.resolve(id);
@@ -35,7 +39,7 @@ export class IdentityCatalogEditor {
       version: resolved.manifest.version,
       instructions: resolved.instructions,
       opencodeConfig: resolved.opencodeConfig,
-      environment: resolved.manifest.environment ?? {},
+      environment: this.environmentSecrets.toEditorEntries(resolved.manifest.environment ?? {}),
       ...(resolved.manifest.ssh ? { ssh: resolved.manifest.ssh } : {}),
       repositories: resolved.repositories,
       skills,

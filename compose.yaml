@@ -9,6 +9,7 @@ services:
     environment:
       PORT: "3000"
       DATABASE_PATH: /app/data/orchestrator.sqlite
+      SECRETS_DATABASE_PATH: /app/data/identity-secrets.sqlite
       IDENTITY_CATALOG_PATH: /app/identity-catalog
       INSTANCE_ROOT: /app/instances
       HOST_INSTANCE_ROOT: ${HOST_INSTANCE_ROOT:-./instances}
@@ -27,6 +28,7 @@ services:
       - ./identity-catalog:/app/identity-catalog:ro
       - ${HOST_INSTANCE_ROOT:-./instances}:/app/instances
       - ${HOST_SSH_SECRETS_DIR:-./secrets/ssh}:/run/secrets/ssh:ro
+      - ${HOST_ADMIN_SECRETS_DIR:-./secrets/admin}:/run/admin-secrets:ro
       - /var/run/docker.sock:/var/run/docker.sock
     security_opt:
       - no-new-privileges:true
