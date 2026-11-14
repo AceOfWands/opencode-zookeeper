@@ -101,7 +101,7 @@ interface IdentityPayload {
 const inputClass = "field mt-2";
 const textAreaClass = "codefield";
 const sectionClass = "rounded-2xl border border-slate-800 bg-slate-900/60 p-5 sm:p-6";
-const buttonClass = "rounded-lg border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800";
+const buttonClass = "rounded-lg border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800 cursor-pointer";
 
 function createDraft(identity?: EditableIdentity): IdentityDraft {
   return {
@@ -428,7 +428,7 @@ export default function App() {
           </div>
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-widest text-slate-400">Identities</h2>
-            <button type="button" onClick={startNewIdentity} className="rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400">+ New</button>
+            <button type="button" onClick={startNewIdentity} className="rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400 cursor-pointer">+ New</button>
           </div>
           <input
             value={search}
@@ -450,6 +450,54 @@ export default function App() {
               </button>
             ))}
           </div>
+          <section aria-label="Live agent status" className="mt-8 border-t border-slate-800 pt-5">
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-xs font-semibold uppercase tracking-widest text-slate-400">Runtime agents</h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  {agentsCheckedAt
+                    ? `Updated ${agentsCheckedAt.toLocaleTimeString()}`
+                    : "Connecting..."}
+                </p>
+              </div>
+              <button type="button" onClick={() => void refreshAgents()} className="rounded-lg border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800 cursor-pointer">Refresh</button>
+            </div>
+            {agentsError ? (
+              <p role="status" className="rounded-lg border border-rose-900 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+                Could not refresh agents: {agentsError}
+              </p>
+            ) : agents.length === 0 ? (
+              <p className="rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-3 text-xs text-slate-400">
+                {agentsCheckedAt ? "No agent instances found." : "Loading agent instances..."}
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {agents.map(agent => (
+                  <li key={agent.id} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="min-w-0 truncate text-sm font-medium" title={agent.displayName}>{agent.displayName}</h3>
+                      <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium capitalize ${agentStatusClass(agent.status)}`}>
+                        {agent.status}
+                      </span>
+                    </div>
+                    <p className="mt-1 truncate text-xs text-slate-500" title={`${agent.identityId} · v${agent.identityVersion}`}>
+                      {agent.identityId} · v{agent.identityVersion}
+                    </p>
+                    <p className="mt-1 truncate text-xs text-slate-500" title={agent.containerName}>{agent.containerName}</p>
+                    <p className="mt-1 text-[10px] text-slate-600">Created {new Date(agent.createdAt).toLocaleString()}</p>
+                    <button
+                      type="button"
+                      disabled={deletingAgentId !== null}
+                      onClick={() => void handleDeleteAgent(agent)}
+                      className="mt-2 rounded-lg border border-rose-900/70 px-2 py-1 text-xs text-rose-300 hover:bg-rose-950/60 disabled:opacity-40 cursor-pointer"
+                    >
+                      {deletingAgentId === agent.id ? "Deleting..." : "Delete agent"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
           <div className="mt-8 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs leading-5 text-slate-400">
             This console manages identity definitions only. Running agent instances and their snapshots are not modified.
           </div>
@@ -467,8 +515,8 @@ export default function App() {
               </p>
             </div>
             <div className="flex gap-2">
-              <button type="button" disabled={!original || creating} onClick={handleDuplicate} className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-40">Duplicate</button>
-              <button type="button" disabled={!selectedId || creating} onClick={() => void handleDelete()} className="rounded-lg border border-rose-900/70 px-3 py-2 text-sm text-rose-300 hover:bg-rose-950/60 disabled:opacity-40">Delete</button>
+              <button type="button" disabled={!original || creating} onClick={handleDuplicate} className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer">Duplicate</button>
+              <button type="button" disabled={!selectedId || creating} onClick={() => void handleDelete()} className="rounded-lg border border-rose-900/70 px-3 py-2 text-sm text-rose-300 hover:bg-rose-950/60 disabled:opacity-40 cursor-pointer">Delete</button>
             </div>
           </header>
 
@@ -477,55 +525,6 @@ export default function App() {
               {notice.message}
             </div>
           )}
-
-          <section aria-label="Live agent status" className={`${sectionClass} mb-6`}>
-            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="font-semibold">Live agent status</h2>
-                <p className="mt-1 text-sm text-slate-400">
-                  {agentsCheckedAt
-                    ? `Updated at ${agentsCheckedAt.toLocaleTimeString()} · refreshes every 5 seconds`
-                    : "Connecting to agent runtime..."}
-                </p>
-              </div>
-              <button type="button" onClick={() => void refreshAgents()} className={buttonClass}>Refresh</button>
-            </div>
-            {agentsError ? (
-              <p role="status" className="rounded-lg border border-rose-900 bg-rose-950/40 px-3 py-2 text-sm text-rose-200">
-                Could not refresh agent status: {agentsError}
-              </p>
-            ) : agents.length === 0 ? (
-              <p className="rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-4 text-sm text-slate-400">
-                {agentsCheckedAt ? "No agent instances found." : "Loading agent instances..."}
-              </p>
-            ) : (
-              <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {agents.map(agent => (
-                  <li key={agent.id} className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <h3 className="truncate font-medium">{agent.displayName}</h3>
-                        <p className="mt-1 truncate text-xs text-slate-500">{agent.identityId} · v{agent.identityVersion}</p>
-                      </div>
-                      <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium capitalize ${agentStatusClass(agent.status)}`}>
-                        {agent.status}
-                      </span>
-                    </div>
-                    <p className="mt-3 truncate text-xs text-slate-400" title={agent.containerName}>{agent.containerName}</p>
-                    <p className="mt-1 text-xs text-slate-500">Created {new Date(agent.createdAt).toLocaleString()}</p>
-                    <button
-                      type="button"
-                      disabled={deletingAgentId !== null}
-                      onClick={() => void handleDeleteAgent(agent)}
-                      className="mt-3 rounded-lg border border-rose-900/70 px-3 py-1.5 text-sm text-rose-300 hover:bg-rose-950/60 disabled:opacity-40"
-                    >
-                      {deletingAgentId === agent.id ? "Deleting..." : "Delete agent"}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
 
           {!draft ? (
             <div className="rounded-2xl border border-dashed border-slate-700 p-12 text-center">
@@ -554,7 +553,7 @@ export default function App() {
             aria-label="Admin password"
           />
           <div className="mt-4 flex justify-end">
-            <button className="rounded-lg bg-indigo-500 px-4 py-2 text-sm font-semibold text-white">Continue</button>
+            <button className="rounded-lg bg-indigo-500 px-4 py-2 text-sm font-semibold text-white cursor-pointer">Continue</button>
           </div>
         </form>
       </dialog>
@@ -655,7 +654,7 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
               <button
                 type="button"
                 onClick={() => setField("environment", draft.environment.filter((_, current) => current !== index))}
-                className="rounded-lg px-3 text-rose-300 hover:bg-rose-950/40"
+                className="rounded-lg px-3 text-rose-300 hover:bg-rose-950/40 cursor-pointer"
               >
                 Remove
               </button>
