@@ -133,7 +133,7 @@ export class AgentManager {
       if (idleStop) await idleStop;
       let instance = this.registry.get(id);
       if (!instance) throw new Error("Agent not found");
-      if (instance.status === "idle") {
+      if (instance.status === "idle" || instance.status === "stopped") {
         await this.ensureRunning(id);
         instance = this.registry.get(id);
       }
@@ -235,7 +235,9 @@ export class AgentManager {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
     if (instance.status === "running" && instance.containerId && instance.opencodeUrl) return;
-    if (instance.status !== "idle") throw new Error(`Agent cannot be resumed from status '${instance.status}'`);
+    if (instance.status !== "idle" && instance.status !== "stopped") {
+      throw new Error(`Agent cannot be resumed from status '${instance.status}'`);
+    }
     const operation = this.restart(id);
     this.resumeOperations.set(id, operation);
     try { await operation; }

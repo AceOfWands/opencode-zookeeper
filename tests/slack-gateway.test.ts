@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { app, appConstructor, eventHandlers } = vi.hoisted(() => {
+const { app, appConstructor, eventHandlers, messageHandlers } = vi.hoisted(() => {
   const handlers = new Map<string, (payload: { event: { channel: string } }) => Promise<void>>();
+  const messages = new Map<string, (payload: unknown) => Promise<void>>();
   const mockedApp = {
     command: vi.fn(),
     event: vi.fn((name: string, handler: unknown) => {
       handlers.set(name, handler as (payload: { event: { channel: string } }) => Promise<void>);
     }),
-    message: vi.fn(),
+    message: vi.fn((handler: unknown) => messages.set("message", handler as (payload: unknown) => Promise<void>)),
     client: { conversations: { list: vi.fn() } },
     start: vi.fn(),
     stop: vi.fn()
@@ -15,7 +16,8 @@ const { app, appConstructor, eventHandlers } = vi.hoisted(() => {
   return {
     app: mockedApp,
     appConstructor: vi.fn(function () { return mockedApp; }),
-    eventHandlers: handlers
+    eventHandlers: handlers,
+    messageHandlers: messages
   };
 });
 
@@ -31,7 +33,9 @@ import { SlackGateway } from "../src/slack/gateway.js";
 describe("SlackGateway channel lifecycle", () => {
   beforeEach(() => {
     eventHandlers.clear();
+    messageHandlers.clear();
     app.event.mockClear();
+    app.message.mockClear();
   });
 
   it("handles private and public channel deletion and archive events", async () => {
@@ -46,5 +50,20 @@ describe("SlackGateway channel lifecycle", () => {
     expect(onArchived).toHaveBeenCalledWith("C-archived");
     expect(onDeleted).toHaveBeenCalledWith("C-deleted");
     expect(onDeleted).toHaveBeenCalledWith("G-deleted");
+  });
+
+  it("passes messages from stopped agents to the message handler", async () => {
+    const onMessage = vi.fn().mockResolvedValue(undefined);
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "stopped" })
+    };
+    new SlackGateway(registry as never, {} as never, onMessage, vi.fn(), vi.fn(), vi.fn());
+
+    await messageHandlers.get("message")!({
+      message: { channel: "C-stopped", user: "U-human", text: "Hello" },
+      say: vi.fn()
+    });
+
+    expect(onMessage).toHaveBeenCalledWith("agent-1", "Hello", "C-stopped");
   });
 });

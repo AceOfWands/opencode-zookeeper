@@ -86,7 +86,7 @@ export class SlackGateway {
       const msg = message as { channel?: string; user?: string; text?: string; bot_id?: string; subtype?: string };
       if (!msg.channel || !msg.text || msg.bot_id || msg.subtype || !msg.user) return;
       const instance = this.registry.getByChannel(msg.channel);
-      if (!instance || (instance.status !== "running" && instance.status !== "idle")) return;
+      if (!instance || (instance.status !== "running" && instance.status !== "idle" && instance.status !== "stopped")) return;
       try {
         await this.onMessage(instance.id, msg.text, msg.channel);
       } catch (error) {
