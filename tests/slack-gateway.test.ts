@@ -47,7 +47,9 @@ describe("SlackGateway channel lifecycle", () => {
     const onDeleted = vi.fn().mockResolvedValue(undefined);
     new SlackGateway({} as never, {} as never, vi.fn(), vi.fn(), onArchived, onDeleted, {
       getPendingByThread: vi.fn(),
-      submitAnswer: vi.fn()
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread: vi.fn(),
+      submitPermissionReply: vi.fn()
     });
 
     await eventHandlers.get("channel_archive")!({ event: { channel: "C-archived" } });
@@ -66,7 +68,9 @@ describe("SlackGateway channel lifecycle", () => {
     };
     new SlackGateway(registry as never, {} as never, onMessage, vi.fn(), vi.fn(), vi.fn(), {
       getPendingByThread: vi.fn(),
-      submitAnswer: vi.fn()
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread: vi.fn(),
+      submitPermissionReply: vi.fn()
     });
 
     await messageHandlers.get("message")!({
@@ -94,7 +98,9 @@ describe("SlackGateway channel lifecycle", () => {
     };
     new SlackGateway(registry as never, {} as never, onMessage, vi.fn(), vi.fn(), vi.fn(), {
       getPendingByThread: vi.fn().mockReturnValue(pending),
-      submitAnswer
+      submitAnswer,
+      getPendingPermissionByThread: vi.fn(),
+      submitPermissionReply: vi.fn()
     });
     const say = vi.fn();
 
@@ -111,5 +117,147 @@ describe("SlackGateway channel lifecycle", () => {
       text: "Answer sent. The agent is continuing."
     }));
     expect(say).not.toHaveBeenCalled();
+  });
+
+  it("accepts only explicit permission decisions in the mapped Slack thread", async () => {
+    const onMessage = vi.fn().mockResolvedValue(undefined);
+    const pending = {
+      agentId: "agent-1",
+      permissionId: "per-1",
+      sessionId: "session-1",
+      channelId: "C-agent",
+      threadTs: "permission-ts",
+      permission: "bash",
+      patterns: ["npm test"],
+      always: ["npm test"],
+      metadata: {},
+      status: "pending" as const
+    };
+    const submitPermissionReply = vi.fn().mockResolvedValue(undefined);
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "running" })
+    };
+    new SlackGateway(registry as never, {} as never, onMessage, vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread: vi.fn().mockReturnValue(pending),
+      submitPermissionReply
+    });
+
+    await messageHandlers.get("message")!({
+      message: { channel: "C-agent", user: "owner", text: "always allow", thread_ts: "permission-ts" },
+      say: vi.fn()
+    });
+
+    expect(submitPermissionReply).toHaveBeenCalledWith(pending, "owner", "always");
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(app.client.chat.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      channel: "C-agent",
+      thread_ts: "permission-ts",
+      text: "Permission granted for the listed persistent scope."
+    }));
+  });
+
+  it("does not grant a persistent permission when OpenCode provided no persistent scope", async () => {
+    const pending = {
+      agentId: "agent-1",
+      permissionId: "per-2",
+      sessionId: "session-1",
+      channelId: "C-agent",
+      threadTs: "permission-ts",
+      permission: "edit",
+      patterns: ["src/app.ts"],
+      always: [],
+      metadata: {},
+      status: "pending" as const
+    };
+    const submitPermissionReply = vi.fn().mockResolvedValue(undefined);
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "running" })
+    };
+    new SlackGateway(registry as never, {} as never, vi.fn(), vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread: vi.fn().mockReturnValue(pending),
+      submitPermissionReply
+    });
+    const say = vi.fn();
+
+    await messageHandlers.get("message")!({
+      message: { channel: "C-agent", user: "owner", text: "always allow", thread_ts: "permission-ts" },
+      say
+    });
+
+    expect(submitPermissionReply).not.toHaveBeenCalled();
+    expect(say).toHaveBeenCalledWith(expect.objectContaining({
+      text: expect.stringContaining("allow once"),
+      thread_ts: "permission-ts"
+    }));
+  });
+
+  it("posts the action, resources, persistent scope, and full metadata for review", async () => {
+    const gateway = new SlackGateway({} as never, {} as never, vi.fn(), vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread: vi.fn(),
+      submitPermissionReply: vi.fn()
+    });
+
+    await expect(gateway.postPermission("C-agent", "Agent", {
+      id: "per-3",
+      sessionID: "session-1",
+      permission: "bash",
+      patterns: ["npm test"],
+      always: ["npm test"],
+      metadata: { input: { command: "npm test" } }
+    })).resolves.toBe("question-ts");
+
+    expect(app.client.chat.postMessage).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      channel: "C-agent",
+      mrkdwn: false,
+      text: expect.stringContaining("always allow")
+    }));
+    expect(app.client.chat.postMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      channel: "C-agent",
+      thread_ts: "question-ts",
+      text: expect.stringContaining('"command": "npm test"')
+    }));
+  });
+
+  it("does not let another Slack user decide a pending permission request", async () => {
+    const pending = {
+      agentId: "agent-1",
+      permissionId: "per-4",
+      sessionId: "session-1",
+      channelId: "C-agent",
+      threadTs: "permission-ts",
+      permission: "edit",
+      patterns: ["src/app.ts"],
+      always: [],
+      metadata: {},
+      status: "pending" as const
+    };
+    const submitPermissionReply = vi.fn().mockResolvedValue(undefined);
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "running" })
+    };
+    new SlackGateway(registry as never, {} as never, vi.fn(), vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread: vi.fn().mockReturnValue(pending),
+      submitPermissionReply
+    });
+    const say = vi.fn();
+
+    await messageHandlers.get("message")!({
+      message: { channel: "C-agent", user: "U-other", text: "allow once", thread_ts: "permission-ts" },
+      say
+    });
+
+    expect(submitPermissionReply).not.toHaveBeenCalled();
+    expect(say).toHaveBeenCalledWith(expect.objectContaining({
+      text: "Only the configured Slack owner can answer this permission request.",
+      thread_ts: "permission-ts"
+    }));
   });
 });

@@ -34,7 +34,9 @@ const slack = new SlackGateway(registry, catalog, async (instanceId, text, chann
 channelId => manager.stopByChannel(channelId),
 channelId => manager.destroyByChannel(channelId), {
   getPendingByThread: (channelId, threadTs) => manager.getPendingQuestion(channelId, threadTs),
-  submitAnswer: (question, userId, text) => manager.replyToQuestion(question, userId, text)
+  submitAnswer: (question, userId, text) => manager.replyToQuestion(question, userId, text),
+  getPendingPermissionByThread: (channelId, threadTs) => manager.getPendingPermission(channelId, threadTs),
+  submitPermissionReply: (permission, userId, reply) => manager.replyToPermission(permission, userId, reply)
 });
 manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, slack, environmentSecrets);
 

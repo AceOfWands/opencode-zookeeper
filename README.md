@@ -125,7 +125,7 @@ The default profile is intentionally restrictive. `bash` is denied, edits requir
 
 OpenCode HTTP API is accessed internally from the orchestrator using `opencode serve`. Each agent uses a unique `OPENCODE_SERVER_PASSWORD` with HTTP Basic authentication. When the orchestrator runs in Docker, no OpenCode port is published on the host; when it runs directly on the host, each agent gets an ephemeral port bound only to `127.0.0.1`.
 
-The OpenCode API is version-sensitive. This implementation uses `/global/health`, `/session`, `/session/:id/message`, `/session/:id/prompt_async`, `/session/:id/message`, `/event` and `/question/:id/reply`. Review `GET /doc` for the exact OpenAPI contract in the deployed image.
+The OpenCode API is version-sensitive. This implementation uses `/global/health`, `/session`, `/session/:id/message`, `/session/:id/prompt_async`, `/session/:id/message`, `/event`, `/question/:id/reply` and `/session/:id/permissions/:permissionID`. Review `GET /doc` for the exact OpenAPI contract in the deployed image.
 
 ## API
 
@@ -151,6 +151,8 @@ The web console at `/` shows agent runtime statuses and refreshes them every fiv
 Incoming messages in mapped private channels are routed to the corresponding OpenCode session. Bot messages and message edits are ignored. Outgoing responses are posted back into the same channel. Each channel maps to one agent instance; agents do not communicate with one another.
 
 OpenCode `question.asked` events are posted to the agent's Slack channel. The owner answers by replying in the question's thread; listed choices can be sent by label or number. For multiple questions, send one answer per line, and separate multiple selections with semicolons. The orchestrator submits these answers to the pending OpenCode question rather than treating them as a new prompt.
+
+OpenCode `permission.asked` events are posted with the requested action, resource patterns and full request metadata. The owner replies in the thread with exactly `allow once` or `deny`; `always allow` is available only when OpenCode supplies a persistent scope, which is shown in the request. Permission decisions are sent to OpenCode unchanged, and only the configured Slack owner can submit them.
 
 The `/identities` and `/agent-create` management commands are restricted to `SLACK_OWNER_USER_ID`.
 

@@ -4,12 +4,33 @@ import { logger } from "../logger.js";
 import type { AgentRegistry } from "../agents/registry.js";
 import type { AgentInstance } from "../types.js";
 import type { IdentityCatalog } from "../identity/catalog.js";
-import type { OpenCodeQuestionRequest } from "../opencode/client.js";
+import type { OpenCodePermissionRequest, OpenCodeQuestionRequest, OpenCodePermissionReply } from "../opencode/client.js";
 import type { PendingAgentQuestion } from "../agents/questions.js";
+import type { PendingAgentPermission } from "../agents/permissions.js";
 
-interface QuestionCallbacks {
+interface InteractionCallbacks {
   getPendingByThread: (channelId: string, threadTs: string) => PendingAgentQuestion | undefined;
   submitAnswer: (question: PendingAgentQuestion, userId: string, text: string) => Promise<void>;
+  getPendingPermissionByThread: (channelId: string, threadTs: string) => PendingAgentPermission | undefined;
+  submitPermissionReply: (
+    permission: PendingAgentPermission,
+    userId: string,
+    reply: OpenCodePermissionReply
+  ) => Promise<void>;
+}
+
+function splitSlackText(value: string, limit = 35_000): string[] {
+  const chunks: string[] = [];
+  let chunk = "";
+  for (const character of value) {
+    if (chunk.length + character.length > limit) {
+      chunks.push(chunk);
+      chunk = "";
+    }
+    chunk += character;
+  }
+  if (chunk) chunks.push(chunk);
+  return chunks;
 }
 
 function escapeSlackText(value: string): string {
@@ -31,7 +52,7 @@ export class SlackGateway {
     private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>,
     private readonly onChannelArchived: (channelId: string) => Promise<void>,
     private readonly onChannelDeleted: (channelId: string) => Promise<void>,
-    private readonly questionCallbacks: QuestionCallbacks
+    private readonly interactionCallbacks: InteractionCallbacks
   ) {
     if (!slackConfigured()) {
       logger.warn("Slack is not configured; Slack integration disabled");
@@ -103,18 +124,71 @@ export class SlackGateway {
       const instance = this.registry.getByChannel(msg.channel);
       if (!instance || (instance.status !== "running" && instance.status !== "idle" && instance.status !== "stopped")) return;
       if (msg.thread_ts) {
-        const pending = this.questionCallbacks.getPendingByThread(msg.channel, msg.thread_ts);
+        const pending = this.interactionCallbacks.getPendingByThread(msg.channel, msg.thread_ts);
         if (pending) {
           if (msg.user !== config.SLACK_OWNER_USER_ID) {
             await say({ text: "Only the configured Slack owner can answer this question.", thread_ts: msg.thread_ts });
             return;
           }
           try {
-            await this.questionCallbacks.submitAnswer(pending, msg.user, msg.text);
-            await this.postMessage(msg.channel, "Answer sent. The agent is continuing.", msg.thread_ts);
+            await this.interactionCallbacks.submitAnswer(pending, msg.user, msg.text);
           } catch (error) {
             logger.error({ error, instanceId: instance.id, questionId: pending.questionId }, "Slack agent question reply failed");
             await say({ text: "I could not submit that answer. Please check the format and try again.", thread_ts: msg.thread_ts });
+            return;
+          }
+          try {
+            await this.postMessage(msg.channel, "Answer sent. The agent is continuing.", msg.thread_ts);
+          } catch (error) {
+            logger.error({ error, instanceId: instance.id, questionId: pending.questionId }, "Question answer confirmation failed");
+            await say({ text: "The answer was accepted, but I could not post the confirmation.", thread_ts: msg.thread_ts });
+          }
+          return;
+        }
+        const pendingPermission = this.interactionCallbacks.getPendingPermissionByThread(msg.channel, msg.thread_ts);
+        if (pendingPermission) {
+          if (msg.user !== config.SLACK_OWNER_USER_ID) {
+            await say({ text: "Only the configured Slack owner can answer this permission request.", thread_ts: msg.thread_ts });
+            return;
+          }
+          const decision = msg.text.trim().toLowerCase();
+          let reply: OpenCodePermissionReply | undefined;
+          if (decision === "allow once") reply = "once";
+          else if (decision === "deny") reply = "reject";
+          else if (decision === "always allow" && pendingPermission.always.length > 0) reply = "always";
+          if (!reply) {
+            const choices = ["allow once", ...(pendingPermission.always.length > 0 ? ["always allow"] : []), "deny"];
+            await say({
+              text: `Reply with exactly one of: ${choices.map(choice => `\`${choice}\``).join(", ")}.`,
+              thread_ts: msg.thread_ts
+            });
+            return;
+          }
+          try {
+            await this.interactionCallbacks.submitPermissionReply(pendingPermission, msg.user, reply);
+          } catch (error) {
+            logger.error({
+              error,
+              instanceId: instance.id,
+              permissionId: pendingPermission.permissionId
+            }, "Slack agent permission reply failed");
+            await say({ text: "I could not submit that permission decision. The request remains pending.", thread_ts: msg.thread_ts });
+            return;
+          }
+          const confirmation = reply === "reject"
+            ? "Permission denied. The agent will continue without this action."
+            : reply === "always"
+              ? "Permission granted for the listed persistent scope."
+              : "Permission granted for this request only.";
+          try {
+            await this.postMessage(msg.channel, confirmation, msg.thread_ts);
+          } catch (error) {
+            logger.error({
+              error,
+              instanceId: instance.id,
+              permissionId: pendingPermission.permissionId
+            }, "Permission decision confirmation failed");
+            await say({ text: "The permission decision was accepted, but I could not post the confirmation.", thread_ts: msg.thread_ts });
           }
           return;
         }
@@ -188,6 +262,53 @@ export class SlackGateway {
       mrkdwn: false
     });
     if (!response.ts) throw new Error("Slack did not return a timestamp for the agent question");
+    return response.ts;
+  }
+
+  async postPermission(channel: string, displayName: string, request: OpenCodePermissionRequest): Promise<string> {
+    if (!this.app) throw new Error("Cannot post an agent permission request because Slack is not configured");
+    const lines = [
+      `${displayName} is requesting permission.`,
+      `Action: ${request.permission}`,
+      ...(request.message ? [`Details: ${request.message}`] : []),
+      ...(request.tool
+        ? [`Tool call: ${request.tool.messageID} (${request.tool.callID})`]
+        : []),
+      "",
+      "Requested resources:",
+      ...(request.patterns.length > 0 ? request.patterns.map(pattern => `- ${pattern}`) : ["- No resource patterns provided"]),
+      "",
+      "Reply in this thread with exactly:"
+    ];
+    if (request.always.length > 0) {
+      lines.push('- "allow once" to allow this request only');
+      lines.push('- "always allow" to remember the permission for these patterns:');
+      lines.push(...request.always.map(pattern => `  - ${pattern}`));
+    } else {
+      lines.push('- "allow once" to allow this request only');
+    }
+    lines.push('- "deny" to reject this request');
+
+    const response = await this.app.client.chat.postMessage({
+      channel,
+      text: lines.join("\n"),
+      mrkdwn: false
+    });
+    if (!response.ts) throw new Error("Slack did not return a timestamp for the agent permission request");
+
+    const metadata = JSON.stringify(request.metadata, null, 2);
+    if (metadata !== "{}") {
+      const detail = `Full request metadata:\n${metadata}`;
+      const chunks = splitSlackText(detail);
+      for (const chunk of chunks) {
+        await this.app.client.chat.postMessage({
+          channel,
+          text: chunk,
+          mrkdwn: false,
+          thread_ts: response.ts
+        });
+      }
+    }
     return response.ts;
   }
 

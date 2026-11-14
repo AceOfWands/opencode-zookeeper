@@ -8,9 +8,15 @@ import { IdentityCatalog } from "../identity/catalog.js";
 import { IdentityProvisioner } from "../identity/provisioner.js";
 import { AgentRegistry } from "./registry.js";
 import { AgentQuestionRegistry, type PendingAgentQuestion } from "./questions.js";
+import { AgentPermissionRegistry, type PendingAgentPermission } from "./permissions.js";
 import { parseQuestionAnswers } from "./question-answers.js";
 import type { ContainerRuntime, BindMount } from "../runtime/container-runtime.js";
-import { isOpenCodeQuestionRequest, OpenCodeClient } from "../opencode/client.js";
+import {
+  isOpenCodePermissionRequest,
+  isOpenCodeQuestionRequest,
+  OpenCodeClient,
+  type OpenCodePermissionReply
+} from "../opencode/client.js";
 import { AGENT_HOME, createContainerEnvironment } from "./container-environment.js";
 import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
 import type { SlackGateway } from "../slack/gateway.js";
@@ -30,8 +36,9 @@ export class AgentManager {
   private activeInteractions = new Map<string, number>();
   private idleStops = new Map<string, Promise<void>>();
   private resumeOperations = new Map<string, Promise<void>>();
-  private questionWatchers = new Map<string, AbortController>();
+  private eventWatchers = new Map<string, AbortController>();
   private readonly questions = new AgentQuestionRegistry();
+  private readonly permissions = new AgentPermissionRegistry();
 
   constructor(
     private readonly catalog: IdentityCatalog,
@@ -118,27 +125,27 @@ export class AgentManager {
     state.lastInteractionAt = Date.now();
     await fs.writeFile(this.stateFile(id), JSON.stringify(state, null, 2), { mode: 0o600 });
     this.registry.update(id, { opencodeUrl: endpoint, status: "running" });
-    this.startQuestionWatcher(id, client, state.sessionId);
+    this.startOpenCodeEventWatcher(id, client, state.sessionId);
   }
 
-  private startQuestionWatcher(id: string, client: OpenCodeClient, sessionId: string): void {
-    this.stopQuestionWatcher(id);
+  private startOpenCodeEventWatcher(id: string, client: OpenCodeClient, sessionId: string): void {
+    this.stopOpenCodeEventWatcher(id);
     const controller = new AbortController();
-    this.questionWatchers.set(id, controller);
-    void this.watchQuestionEvents(id, sessionId, client, controller.signal).catch(error => {
+    this.eventWatchers.set(id, controller);
+    void this.watchOpenCodeEvents(id, sessionId, client, controller.signal).catch(error => {
       if (!controller.signal.aborted) {
-        logger.error({ error, instanceId: id }, "OpenCode question event watcher stopped unexpectedly");
+        logger.error({ error, instanceId: id }, "OpenCode event watcher stopped unexpectedly");
       }
-      if (this.questionWatchers.get(id) === controller) this.questionWatchers.delete(id);
+      if (this.eventWatchers.get(id) === controller) this.eventWatchers.delete(id);
     });
   }
 
-  private stopQuestionWatcher(id: string): void {
-    this.questionWatchers.get(id)?.abort();
-    this.questionWatchers.delete(id);
+  private stopOpenCodeEventWatcher(id: string): void {
+    this.eventWatchers.get(id)?.abort();
+    this.eventWatchers.delete(id);
   }
 
-  private async watchQuestionEvents(
+  private async watchOpenCodeEvents(
     id: string,
     sessionId: string,
     client: OpenCodeClient,
@@ -147,9 +154,11 @@ export class AgentManager {
     while (!signal.aborted) {
       try {
         await this.deliverUndeliveredQuestions(id);
+        await this.deliverUndeliveredPermissions(id);
         for await (const event of client.events(signal)) {
           if (signal.aborted) return;
           if (event.type === "question.asked") await this.handleQuestionEvent(id, sessionId, event.properties);
+          if (event.type === "permission.asked") await this.handlePermissionEvent(id, sessionId, event.properties);
         }
         if (!signal.aborted) logger.warn({ instanceId: id }, "OpenCode event stream ended; reconnecting");
       } catch (error) {
@@ -184,6 +193,26 @@ export class AgentManager {
     await this.deliverUndeliveredQuestions(id);
   }
 
+  private async handlePermissionEvent(
+    id: string,
+    sessionId: string,
+    properties: Record<string, unknown>
+  ): Promise<void> {
+    if (!isOpenCodePermissionRequest(properties)) {
+      logger.warn({ instanceId: id }, "Ignoring malformed OpenCode permission event");
+      return;
+    }
+    if (properties.sessionID !== sessionId) return;
+    const instance = this.registry.get(id);
+    if (!instance?.slackChannelId) throw new Error("Cannot deliver an agent permission without a Slack channel");
+    const created = this.permissions.create(id, instance.slackChannelId, properties);
+    if (created) {
+      logger.info({ instanceId: id, permissionId: properties.id, permission: properties.permission },
+        "Received an OpenCode permission request");
+    }
+    await this.deliverUndeliveredPermissions(id);
+  }
+
   private async deliverUndeliveredQuestions(id: string): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance?.slackChannelId) {
@@ -203,6 +232,33 @@ export class AgentManager {
     }
   }
 
+  private async deliverUndeliveredPermissions(id: string): Promise<void> {
+    const instance = this.registry.get(id);
+    if (!instance?.slackChannelId) {
+      if (this.permissions.listUndelivered(id).length > 0) {
+        throw new Error("Cannot deliver pending agent permissions without a Slack channel");
+      }
+      return;
+    }
+    for (const permission of this.permissions.listUndelivered(id)) {
+      const threadTs = await this.slack.postPermission(instance.slackChannelId, instance.displayName, {
+        id: permission.permissionId,
+        sessionID: permission.sessionId,
+        permission: permission.permission,
+        patterns: permission.patterns,
+        always: permission.always,
+        metadata: permission.metadata,
+        ...(permission.message ? { message: permission.message } : {})
+      });
+      this.permissions.setThreadTs(id, permission.permissionId, threadTs);
+      logger.info({
+        instanceId: id,
+        permissionId: permission.permissionId,
+        permission: permission.permission,
+        threadTs
+      }, "Posted agent permission request to Slack");
+    }
+  }
   private async resolveContainerEndpoint(containerId: string): Promise<string> {
     // Runtime abstraction intentionally exposes no engine-specific inspect method.
     // Container DNS works when orchestrator and agents share a user-defined network.
@@ -289,6 +345,59 @@ export class AgentManager {
     }
   }
 
+  getPendingPermission(channelId: string, threadTs: string): PendingAgentPermission | undefined {
+    return this.permissions.getByThread(channelId, threadTs);
+  }
+
+  async replyToPermission(
+    permission: PendingAgentPermission,
+    userId: string,
+    reply: OpenCodePermissionReply
+  ): Promise<void> {
+    if (userId !== config.SLACK_OWNER_USER_ID) {
+      throw new Error("Only the configured Slack owner can answer agent permission requests");
+    }
+    if (reply === "always" && permission.always.length === 0) {
+      throw new Error("OpenCode did not provide a persistent permission scope");
+    }
+    const instance = this.registry.getByChannel(permission.channelId);
+    if (!instance || instance.id !== permission.agentId) {
+      throw new Error("Agent permission channel is no longer available");
+    }
+    const claimed = this.permissions.claim(permission.agentId, permission.permissionId);
+    if (!claimed || claimed.channelId !== permission.channelId || claimed.sessionId !== permission.sessionId) {
+      throw new Error("This agent permission request is no longer pending");
+    }
+
+    const count = this.activeInteractions.get(instance.id) ?? 0;
+    this.activeInteractions.set(instance.id, count + 1);
+    let replied = false;
+    try {
+      await this.ensureRunning(instance.id);
+      const current = this.registry.get(instance.id);
+      if (!current?.opencodeUrl) throw new Error("Agent is not running");
+      const statePath = this.stateFile(instance.id);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      if (state.sessionId !== claimed.sessionId) {
+        throw new Error("Agent session changed while the permission request was pending");
+      }
+      state.lastInteractionAt = Date.now();
+      await fs.writeFile(statePath, JSON.stringify(state, null, 2), { mode: 0o600 });
+      const client = new OpenCodeClient(current.opencodeUrl, this.registry.getOpenCodePassword(instance.id));
+      const accepted = await client.replyPermission(claimed.sessionId, claimed.permissionId, reply);
+      if (!accepted) throw new Error("OpenCode did not accept the permission decision");
+      replied = true;
+      this.permissions.markReplied(instance.id, claimed.permissionId);
+    } catch (error) {
+      if (!replied) this.permissions.release(instance.id, claimed.permissionId);
+      throw error;
+    } finally {
+      const remaining = (this.activeInteractions.get(instance.id) ?? 1) - 1;
+      if (remaining > 0) this.activeInteractions.set(instance.id, remaining);
+      else this.activeInteractions.delete(instance.id);
+    }
+  }
+
   async start(id: string): Promise<void> {
     let instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
@@ -323,7 +432,7 @@ export class AgentManager {
   async stop(id: string): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
-    this.stopQuestionWatcher(id);
+    this.stopOpenCodeEventWatcher(id);
     if (instance.containerId) await this.runtime.stop(instance.containerId);
     this.registry.update(id, { status: "stopped", opencodeUrl: undefined });
   }
@@ -349,7 +458,7 @@ export class AgentManager {
       if (this.isProcessingInteraction(id)) return;
       const current = this.registry.get(id);
       if (!current || current.status !== "running") return;
-      this.stopQuestionWatcher(id);
+      this.stopOpenCodeEventWatcher(id);
       if (current.containerId) await this.runtime.stop(current.containerId);
       this.registry.update(id, { status: "idle", opencodeUrl: undefined });
       logger.info({ instanceId: id, containerId: current.containerId }, "Stopped idle agent container");
@@ -379,7 +488,7 @@ export class AgentManager {
   async restart(id: string): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
-    this.stopQuestionWatcher(id);
+    this.stopOpenCodeEventWatcher(id);
     if (instance.containerId) {
       try { await this.runtime.stop(instance.containerId); }
       catch (error) { if (!isNotFound(error)) throw error; }
@@ -390,7 +499,7 @@ export class AgentManager {
   async destroy(id: string, archiveChannel = true): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
-    this.stopQuestionWatcher(id);
+    this.stopOpenCodeEventWatcher(id);
     if (instance.containerId) await this.runtime.remove(instance.containerId);
     if (archiveChannel && instance.slackChannelId) await this.slack.archiveChannel(instance.slackChannelId);
     await fs.rm(path.join(config.instanceRoot, id), { recursive: true, force: true });

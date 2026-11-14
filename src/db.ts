@@ -52,6 +52,25 @@ CREATE TABLE IF NOT EXISTS agent_questions (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_questions_thread
   ON agent_questions(channel_id, thread_ts, status);
+CREATE TABLE IF NOT EXISTS agent_permissions (
+  agent_id TEXT NOT NULL,
+  permission_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  thread_ts TEXT,
+  permission TEXT NOT NULL,
+  patterns_json TEXT NOT NULL,
+  always_json TEXT NOT NULL,
+  metadata_json TEXT NOT NULL,
+  message TEXT,
+  status TEXT NOT NULL CHECK(status IN ('pending', 'answering', 'answered')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(agent_id, permission_id),
+  FOREIGN KEY(agent_id) REFERENCES agent_instances(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_agent_permissions_thread
+  ON agent_permissions(channel_id, thread_ts, status);
 `);
 
 const instanceColumns = db.prepare("PRAGMA table_info(agent_instances)").all() as Array<{ name: string }>;

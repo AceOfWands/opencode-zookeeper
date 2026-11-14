@@ -12,6 +12,17 @@ export interface OpenCodeQuestionRequest {
   sessionID: string;
   questions: OpenCodeQuestion[];
 }
+export interface OpenCodePermissionRequest {
+  id: string;
+  sessionID: string;
+  permission: string;
+  patterns: string[];
+  metadata: Record<string, unknown>;
+  always: string[];
+  message?: string;
+  tool?: { messageID: string; callID: string };
+}
+export type OpenCodePermissionReply = "once" | "always" | "reject";
 export interface OpenCodeEvent {
   type: string;
   properties: Record<string, unknown>;
@@ -28,6 +39,20 @@ export function isOpenCodeQuestionRequest(value: unknown): value is OpenCodeQues
     isRecord(question) && typeof question.question === "string" && Array.isArray(question.options) &&
     question.options.every(option => isRecord(option) && typeof option.label === "string")
   );
+}
+
+export function isOpenCodePermissionRequest(value: unknown): value is OpenCodePermissionRequest {
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.sessionID !== "string" ||
+      typeof value.permission !== "string" || !Array.isArray(value.patterns) ||
+      !value.patterns.every(pattern => typeof pattern === "string") ||
+      !Array.isArray(value.always) || !value.always.every(pattern => typeof pattern === "string") ||
+      !isRecord(value.metadata)) return false;
+  if (value.message !== undefined && typeof value.message !== "string") return false;
+  if (value.tool !== undefined &&
+      (!isRecord(value.tool) || typeof value.tool.messageID !== "string" || typeof value.tool.callID !== "string")) {
+    return false;
+  }
+  return true;
 }
 
 export class OpenCodeClient {
@@ -73,6 +98,13 @@ export class OpenCodeClient {
   }
   replyQuestion(questionId: string, answers: string[][]): Promise<boolean> {
     return this.request("POST", `/question/${encodeURIComponent(questionId)}/reply`, { answers });
+  }
+  replyPermission(sessionId: string, permissionId: string, reply: OpenCodePermissionReply): Promise<boolean> {
+    return this.request(
+      "POST",
+      `/session/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`,
+      { reply }
+    );
   }
   async *events(signal: AbortSignal): AsyncGenerator<OpenCodeEvent> {
     const auth = Buffer.from(`opencode:${this.password}`).toString("base64");
