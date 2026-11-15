@@ -18,6 +18,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function formatGitSshCommand(keyPath: string, platform: NodeJS.Platform = process.platform): string {
+  const commandPath = platform === "win32" ? keyPath.replace(/\\/g, "/") : keyPath;
+  const quotedPath = `'${commandPath.replace(/'/g, "'\\''")}'`;
+  return `ssh -i ${quotedPath} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes`;
+}
+
 export class IdentityProvisioner {
   async prepare(identity: ResolvedIdentity, instanceId: string): Promise<{
     root: string; workspace: string; state: string; sshKeyPath?: string;
@@ -97,7 +103,7 @@ export class IdentityProvisioner {
       args.push(repository.url, destination);
       const env = { ...process.env };
       if (sshKeyPath && repository.url.startsWith("git@")) {
-        env.GIT_SSH_COMMAND = `ssh -i ${sshKeyPath} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes`;
+        env.GIT_SSH_COMMAND = formatGitSshCommand(sshKeyPath);
       }
       await run("git", args, workspace, env);
     }

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { config } from "../src/config.js";
-import { IdentityProvisioner } from "../src/identity/provisioner.js";
+import { formatGitSshCommand, IdentityProvisioner } from "../src/identity/provisioner.js";
 import type { ResolvedIdentity } from "../src/types.js";
 
 let tempRoot: string | undefined;
@@ -54,5 +54,17 @@ describe("identity file output provisioning", () => {
     const disabled = await provisioner.prepare(disabledIdentity, "agent-disabled");
     const disabledConfig = JSON.parse(await readFile(path.join(disabled.workspace, "opencode.json"), "utf8"));
     expect(disabledConfig.mcp.servers["zookeeper-slack"]).toBeUndefined();
+  });
+});
+
+describe("Git SSH command formatting", () => {
+  it("preserves Windows path separators and quotes paths containing spaces", () => {
+    expect(formatGitSshCommand(String.raw`C:\Users\Andrea\ssh keys\gitlab`, "win32"))
+      .toBe("ssh -i 'C:/Users/Andrea/ssh keys/gitlab' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes");
+  });
+
+  it("escapes apostrophes in shell paths", () => {
+    expect(formatGitSshCommand("/home/andrea/Andrea's key"))
+      .toBe("ssh -i '/home/andrea/Andrea'\\''s key' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes");
   });
 });
