@@ -7,6 +7,21 @@ import type { IdentityCatalog } from "../identity/catalog.js";
 import type { OpenCodePermissionRequest, OpenCodeQuestionRequest, OpenCodePermissionReply } from "../opencode/client.js";
 import type { PendingAgentQuestion } from "../agents/questions.js";
 import type { PendingAgentPermission } from "../agents/permissions.js";
+import { AudioTranscriber } from "./audio-transcriber.js";
+
+interface SlackFile {
+  id?: string;
+  name?: string;
+  mimetype?: string;
+  size?: number;
+  type?: string;
+}
+
+interface SlackFileInfo extends SlackFile {
+  url_private_download?: string;
+}
+
+const MAX_AUDIO_FILE_SIZE = 25 * 1024 * 1024;
 
 interface InteractionCallbacks {
   getPendingByThread: (channelId: string, threadTs: string) => PendingAgentQuestion | undefined;
@@ -44,6 +59,7 @@ function escapeSlackText(value: string): string {
 export class SlackGateway {
   readonly app?: App;
   private readonly botUserId?: string;
+  private readonly audioTranscriber?: AudioTranscriber;
 
   constructor(
     private readonly registry: AgentRegistry,
@@ -54,6 +70,13 @@ export class SlackGateway {
     private readonly onChannelDeleted: (channelId: string) => Promise<void>,
     private readonly interactionCallbacks: InteractionCallbacks
   ) {
+    if (config.TRANSCRIPTION_API_KEY && config.TRANSCRIPTION_API_BASE_URL) {
+      this.audioTranscriber = new AudioTranscriber(
+        config.TRANSCRIPTION_API_BASE_URL,
+        config.TRANSCRIPTION_API_KEY,
+        config.TRANSCRIPTION_MODEL
+      );
+    }
     if (!slackConfigured()) {
       logger.warn("Slack is not configured; Slack integration disabled");
       return;
@@ -119,10 +142,37 @@ export class SlackGateway {
         thread_ts?: string;
         bot_id?: string;
         subtype?: string;
+        files?: SlackFile[];
       };
-      if (!msg.channel || !msg.text || msg.bot_id || msg.subtype || !msg.user) return;
+      if (
+        !msg.channel
+        || (!msg.text && !msg.files?.length)
+        || msg.bot_id
+        || (msg.subtype && msg.subtype !== "file_share")
+        || !msg.user
+      ) return;
       const instance = this.registry.getByChannel(msg.channel);
       if (!instance || (instance.status !== "running" && instance.status !== "idle" && instance.status !== "stopped")) return;
+      let transcripts: string[] = [];
+      const audioFiles = msg.files?.filter(file =>
+        file.mimetype?.toLowerCase().startsWith("audio/") || file.type === "audio"
+      ) ?? [];
+      if (audioFiles.length > 0) {
+        try {
+          transcripts = await Promise.all(audioFiles.map(file => this.transcribeSlackAudio(client, file)));
+        } catch (error) {
+          logger.error({ error, instanceId: instance.id }, "Slack audio transcription failed");
+          await say({ text: "I could not transcribe that audio. Please check the orchestrator logs." });
+          return;
+        }
+      } else if (!msg.text && msg.files?.length) {
+        await say({ text: "I can currently process audio attachments only." });
+        return;
+      }
+      const messageText = msg.text
+        ? [msg.text, ...transcripts].join("\n\n")
+        : transcripts.join("\n\n");
+      if (!messageText) return;
       if (msg.thread_ts) {
         const pending = this.interactionCallbacks.getPendingByThread(msg.channel, msg.thread_ts);
         if (pending) {
@@ -131,7 +181,7 @@ export class SlackGateway {
             return;
           }
           try {
-            await this.interactionCallbacks.submitAnswer(pending, msg.user, msg.text);
+            await this.interactionCallbacks.submitAnswer(pending, msg.user, messageText);
           } catch (error) {
             logger.error({ error, instanceId: instance.id, questionId: pending.questionId }, "Slack agent question reply failed");
             await say({ text: "I could not submit that answer. Please check the format and try again.", thread_ts: msg.thread_ts });
@@ -151,7 +201,7 @@ export class SlackGateway {
             await say({ text: "Only the configured Slack owner can answer this permission request.", thread_ts: msg.thread_ts });
             return;
           }
-          const decision = msg.text.trim().toLowerCase();
+          const decision = messageText.trim().toLowerCase();
           let reply: OpenCodePermissionReply | undefined;
           if (decision === "allow once") reply = "once";
           else if (decision === "deny") reply = "reject";
@@ -194,12 +244,51 @@ export class SlackGateway {
         }
       }
       try {
-        await this.onMessage(instance.id, msg.text, msg.channel);
+        await this.onMessage(instance.id, messageText, msg.channel);
       } catch (error) {
         logger.error({ error, instanceId: instance.id }, "Slack message handling failed");
         await say({ text: "I could not process that message. Please try again." });
       }
     });
+  }
+
+  private async transcribeSlackAudio(client: App["client"], file: SlackFile): Promise<string> {
+    if (!this.audioTranscriber) {
+      throw new Error("Audio transcription is not configured");
+    }
+    if (!file.id) throw new Error("Slack audio file has no ID");
+
+    const result = await client.files.info({ file: file.id });
+    const slackFile = result.file as SlackFileInfo | undefined;
+    if (!slackFile || slackFile.id !== file.id) {
+      throw new Error("Slack did not return the requested audio file");
+    }
+    if (typeof slackFile.size === "number" && slackFile.size > MAX_AUDIO_FILE_SIZE) {
+      throw new Error("Slack audio file exceeds the 25 MB transcription limit");
+    }
+    const contentType = slackFile.mimetype ?? file.mimetype;
+    if (!contentType?.toLowerCase().startsWith("audio/")) {
+      throw new Error("Slack file is not an audio file");
+    }
+    const downloadUrl = slackFile.url_private_download;
+    const parsedDownloadUrl = downloadUrl ? new URL(downloadUrl) : undefined;
+    if (!parsedDownloadUrl || parsedDownloadUrl.origin !== "https://files.slack.com") {
+      throw new Error("Slack returned an invalid private file URL");
+    }
+
+    const response = await fetch(parsedDownloadUrl, {
+      headers: { authorization: `Bearer ${config.SLACK_BOT_TOKEN}` }
+    });
+    if (!response.ok) throw new Error(`Slack audio download failed: HTTP ${response.status}`);
+    const audio = Buffer.from(await response.arrayBuffer());
+    if (audio.byteLength > MAX_AUDIO_FILE_SIZE) {
+      throw new Error("Slack audio file exceeds the 25 MB transcription limit");
+    }
+    return this.audioTranscriber.transcribe(
+      audio,
+      slackFile.name ?? file.name ?? "audio",
+      contentType
+    );
   }
 
   async start(): Promise<void> {

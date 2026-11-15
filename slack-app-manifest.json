@@ -18,6 +18,7 @@
         "groups:write",
         "groups:read",
         "groups:history",
+        "files:read",
         "users:read",
         "app_mentions:read"
       ]

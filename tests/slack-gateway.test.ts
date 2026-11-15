@@ -11,6 +11,7 @@ const { app, appConstructor, eventHandlers, messageHandlers } = vi.hoisted(() =>
     message: vi.fn((handler: unknown) => messages.set("message", handler as (payload: unknown) => Promise<void>)),
     client: {
       conversations: { list: vi.fn() },
+      files: { info: vi.fn() },
       chat: { postMessage: vi.fn().mockResolvedValue({ ts: "question-ts" }) }
     },
     start: vi.fn(),
@@ -26,7 +27,14 @@ const { app, appConstructor, eventHandlers, messageHandlers } = vi.hoisted(() =>
 
 vi.mock("@slack/bolt", () => ({ App: appConstructor }));
 vi.mock("../src/config.js", () => ({
-  config: { SLACK_BOT_TOKEN: "bot-token", SLACK_APP_TOKEN: "app-token", SLACK_OWNER_USER_ID: "owner" },
+  config: {
+    SLACK_BOT_TOKEN: "bot-token",
+    SLACK_APP_TOKEN: "app-token",
+    SLACK_OWNER_USER_ID: "owner",
+    TRANSCRIPTION_API_KEY: "transcription-key",
+    TRANSCRIPTION_API_BASE_URL: "https://transcription.example/v1",
+    TRANSCRIPTION_MODEL: "whisper-1"
+  },
   slackConfigured: () => true
 }));
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -39,6 +47,7 @@ describe("SlackGateway channel lifecycle", () => {
     messageHandlers.clear();
     app.event.mockClear();
     app.message.mockClear();
+    app.client.files.info.mockReset();
     app.client.chat.postMessage.mockClear();
   });
 
@@ -79,6 +88,65 @@ describe("SlackGateway channel lifecycle", () => {
     });
 
     expect(onMessage).toHaveBeenCalledWith("agent-1", "Hello", "C-stopped");
+  });
+
+  it("transcribes Slack audio and forwards the transcript as text", async () => {
+    const onMessage = vi.fn().mockResolvedValue(undefined);
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "running" })
+    };
+    app.client.files.info.mockResolvedValue({
+      file: {
+        id: "F-audio",
+        name: "request.m4a",
+        mimetype: "audio/mp4",
+        size: 12,
+        url_private_download: "https://files.slack.com/files-pri/F-audio/download"
+      }
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3])))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ text: "Please review the deployment." })));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      new SlackGateway(registry as never, {} as never, onMessage, vi.fn(), vi.fn(), vi.fn(), {
+        getPendingByThread: vi.fn(),
+        submitAnswer: vi.fn(),
+        getPendingPermissionByThread: vi.fn(),
+        submitPermissionReply: vi.fn()
+      });
+
+      await messageHandlers.get("message")!({
+        message: {
+          channel: "C-agent",
+          user: "U-human",
+          text: "Context",
+          subtype: "file_share",
+          files: [{ id: "F-audio", name: "request.m4a", mimetype: "audio/mp4" }]
+        },
+        say: vi.fn(),
+        client: app.client
+      });
+
+      expect(fetchMock).toHaveBeenNthCalledWith(1,
+        new URL("https://files.slack.com/files-pri/F-audio/download"),
+        { headers: { authorization: "Bearer bot-token" } }
+      );
+      expect(fetchMock).toHaveBeenNthCalledWith(2, new URL("https://transcription.example/v1/audio/transcriptions"), expect.objectContaining({
+        method: "POST",
+        headers: { authorization: "Bearer transcription-key" },
+        body: expect.any(FormData)
+      }));
+      const requestForm = fetchMock.mock.calls[1][1].body as FormData;
+      expect(requestForm.get("model")).toBe("whisper-1");
+      expect(onMessage).toHaveBeenCalledWith(
+        "agent-1",
+        "Context\n\nPlease review the deployment.",
+        "C-agent"
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("routes an owner reply in the question thread to OpenCode instead of starting another prompt", async () => {

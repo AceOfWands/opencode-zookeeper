@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
+const optionalEnvString = z.preprocess(
+  value => typeof value === "string" && value.trim() === "" ? undefined : value,
+  z.string().trim().min(1).optional()
+);
+
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.string().default("info"),
@@ -28,6 +33,12 @@ const EnvSchema = z.object({
   SLACK_SIGNING_SECRET: z.string().optional(),
   SLACK_OWNER_USER_ID: z.string().optional(),
   SLACK_CHANNEL_PREFIX: z.string().default("agent"),
+  TRANSCRIPTION_API_KEY: optionalEnvString,
+  TRANSCRIPTION_API_BASE_URL: z.preprocess(
+    value => typeof value === "string" && value.trim() === "" ? undefined : value,
+    z.string().trim().url().optional()
+  ),
+  TRANSCRIPTION_MODEL: z.string().trim().min(1).default("whisper-1"),
   ADMIN_PASSWORD: z.string().min(24).optional(),
   ADMIN_SECRET_FILE: z.string().min(1).optional()
 });
@@ -35,6 +46,9 @@ const EnvSchema = z.object({
 const parsed = EnvSchema.safeParse(process.env);
 if (!parsed.success) {
   throw new Error(`Invalid environment: ${parsed.error.message}`);
+}
+if (Boolean(parsed.data.TRANSCRIPTION_API_KEY) !== Boolean(parsed.data.TRANSCRIPTION_API_BASE_URL)) {
+  throw new Error("TRANSCRIPTION_API_KEY and TRANSCRIPTION_API_BASE_URL must be configured together");
 }
 
 function readAdminSecretFile(file: string): string {
