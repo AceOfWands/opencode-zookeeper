@@ -321,6 +321,16 @@ export class SlackGateway {
     });
   }
 
+  async uploadFile(channel: string, filename: string, content: Buffer, initialComment?: string): Promise<void> {
+    if (!this.app) throw new Error("Cannot upload a Slack file because Slack is not configured");
+    await this.app.client.files.uploadV2({
+      channel_id: channel,
+      filename,
+      file: content,
+      ...(initialComment ? { initial_comment: initialComment } : {})
+    });
+  }
+
   async postQuestion(channel: string, displayName: string, request: OpenCodeQuestionRequest): Promise<string> {
     if (!this.app) throw new Error("Cannot post an agent question because Slack is not configured");
     const lines = [

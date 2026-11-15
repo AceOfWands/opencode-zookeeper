@@ -19,6 +19,10 @@ const ManifestSchema = z.object({
   description: z.string().optional(),
   version: z.string().min(1),
   files: z.object({ instructions: z.string(), opencode: z.string() }),
+  outputs: z.object({
+    text: z.literal(true).default(true),
+    files: z.boolean().default(false)
+  }).default({ text: true, files: false }),
   user_data: z.string().max(200_000).optional(),
   environment: IdentityEnvironmentSchema.default({}),
   ssh: z.object({

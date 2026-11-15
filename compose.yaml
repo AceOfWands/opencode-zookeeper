@@ -17,8 +17,10 @@ services:
       HOST_SSH_SECRETS_DIR: ${HOST_SSH_SECRETS_DIR:-./secrets/ssh}
       CONTAINER_RUNTIME: docker
       DOCKER_SOCKET_PATH: /var/run/docker.sock
+      CONTAINER_NETWORK: ${CONTAINER_NETWORK:-slack-agent-net}
       AGENT_IMAGE: docker/sandbox-templates:opencode
       OPENCODE_PORT: "4096"
+      AGENT_MCP_URL: ${AGENT_MCP_URL:-http://orchestrator:3000/mcp}
     networks:
       - agent-net
     ports:

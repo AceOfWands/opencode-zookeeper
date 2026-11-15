@@ -20,6 +20,10 @@ const PayloadSchema = z.object({
   instructions: z.string().max(200_000),
   userData: z.string().max(200_000).optional().default(""),
   opencodeConfig: z.record(z.string(), z.unknown()),
+  outputs: z.object({
+    text: z.literal(true),
+    files: z.boolean()
+  }).default({ text: true, files: false }),
   environment: IdentityEnvironmentSchema.default({}),
   ssh: z.object({
     key_ref: z.string().trim().min(1).max(255),
@@ -93,6 +97,7 @@ export class IdentityCatalogWriter {
       description: value.description || undefined,
       version: value.version,
       files: { instructions: "AGENTS.md", opencode: "opencode.json" },
+      outputs: value.outputs,
       ...(value.userData ? { user_data: value.userData } : {}),
       ...(Object.keys(value.environment).length ? { environment: value.environment } : {}),
       ...(value.ssh ? { ssh: value.ssh } : {}),

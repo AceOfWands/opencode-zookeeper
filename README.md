@@ -25,7 +25,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 ## Quick start (Docker)
 
 1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`. Enable Interactivity & Shortcuts and register the `/identities` and `/agent-create` slash commands; with Socket Mode, no public request URL is needed.
-2. Configure bot scopes: `chat:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `files:read`, `users:read`, `app_mentions:read`. Subscribe to `message.channels`, `message.groups`, `channel_archive`, `channel_deleted` and `group_deleted`. Reinstall the app after changing scopes. Slack's Events API does not deliver the private-channel `group_archive` event; private-channel archives are therefore ignored.
+2. Configure bot scopes: `chat:write`, `files:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `files:read`, `users:read`, `app_mentions:read`. Subscribe to `message.channels`, `message.groups`, `channel_archive`, `channel_deleted` and `group_deleted`. Reinstall the app after changing scopes. Slack's Events API does not deliver the private-channel `group_archive` event; private-channel archives are therefore ignored.
 3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID and a random `ADMIN_PASSWORD` (at least 24 characters). To enable audio messages, also set `TRANSCRIPTION_API_KEY` and `TRANSCRIPTION_API_BASE_URL` to credentials and the base URL of an OpenAI-compatible transcription API; both settings are required together. `TRANSCRIPTION_MODEL` defaults to `whisper-1`. Alternatively, unset `ADMIN_PASSWORD`, set `ADMIN_SECRET_FILE=/run/admin-secrets/admin-password`, place the password in `secrets/admin/admin-password`, and configure `HOST_ADMIN_SECRETS_DIR` to its host directory. If both password settings are supplied, `ADMIN_PASSWORD` takes precedence.
 4. Add an identity under `identity-catalog/identities/`.
 5. Set `HOST_INSTANCE_ROOT` and `HOST_SSH_SECRETS_DIR` in `.env` to absolute paths on the Docker/Podman host. This is essential: bind mount source paths are resolved by the host daemon, not by the orchestrator container. The defaults in `.env.example` are placeholders.
@@ -93,6 +93,9 @@ skills:
   - architecture-review
 runtime:
   working_directory: /workspace
+outputs:
+  text: true
+  files: false
 autonomy:
   enabled: false
   interval_seconds: 900
@@ -104,6 +107,8 @@ environment:
 ```
 
 `runtime.working_directory` is the absolute directory inside the agent container from which the OpenCode server is launched. It defaults to `/workspace`.
+
+`outputs.text` is always enabled. Set `outputs.files: true` to add the `zookeeper-send-file` MCP tool to newly provisioned agents. The tool uploads a file from the agent's `/workspace` to its own Slack channel; files are limited to 50 MB. In Docker Compose, agents and the orchestrator share `slack-agent-net`, and the MCP endpoint is available at `http://orchestrator:3000/mcp`. When running the orchestrator on the host with `npm run dev` on Windows/Docker Desktop, use `AGENT_MCP_URL=http://host.docker.internal:3000/mcp`. Set `CONTAINER_NETWORK` if the agents use a different Docker network. The agent ID is used as its bearer token and only resolves to that agent's channel.
 
 `environment` is an optional map of variable names to string values. These values are injected into containers created from the identity. The editor's **Secret** checkbox stores a value in the encrypted vault and writes only a `secret://<id>` reference into this map. Existing agent instances keep their identity snapshot; changes apply to new instances. `HOME`, `XDG_CACHE_HOME`, `TINI_SUBREAPER` and `OPENCODE_SERVER_PASSWORD` are reserved by the runtime.
 

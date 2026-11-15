@@ -14,6 +14,10 @@ function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEn
   });
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export class IdentityProvisioner {
   async prepare(identity: ResolvedIdentity, instanceId: string): Promise<{
     root: string; workspace: string; state: string; sshKeyPath?: string;
@@ -47,11 +51,35 @@ export class IdentityProvisioner {
     const interactionInstructions = [
       "",
       "## Asking for user input",
-      "When a missing decision blocks correct progress, use OpenCode's built-in question tool to ask the user. Prefer concise, concrete choices and wait for the user's answer before continuing. Questions are delivered in the agent's Slack channel."
+      "When a missing decision blocks correct progress, use OpenCode's built-in question tool to ask the user. Prefer concise, concrete choices and wait for the user's answer before continuing. Questions are delivered in the agent's Slack channel.",
+      ...(identity.manifest.outputs?.files ? [
+        "",
+        "## Sending files to Slack",
+        "When you need to deliver a generated file, call the `zookeeper-send-file` MCP tool with its path inside /workspace. The file is uploaded to this agent's Slack channel."
+      ] : [])
     ].join("\n");
     await fs.writeFile(path.join(workspace, "AGENTS.md"),
       `${identity.instructions.trimEnd()}${interactionInstructions}\n`, { mode: 0o644 });
-    const projectConfig = { ...identity.opencodeConfig };
+    const projectConfig = structuredClone(identity.opencodeConfig);
+    if (identity.manifest.outputs?.files) {
+      const mcp = projectConfig.mcp === undefined ? {} : projectConfig.mcp;
+      if (!isRecord(mcp)) throw new Error("OpenCode mcp configuration must be an object");
+      const servers = mcp.servers === undefined ? {} : mcp.servers;
+      if (!isRecord(servers)) throw new Error("OpenCode mcp.servers configuration must be an object");
+      projectConfig.mcp = {
+        ...mcp,
+        servers: {
+          ...servers,
+          "zookeeper-slack": {
+            type: "remote",
+            url: config.AGENT_MCP_URL,
+            oauth: false,
+            codemode: false,
+            headers: { Authorization: `Bearer ${instanceId}` }
+          }
+        }
+      };
+    }
     await fs.writeFile(path.join(workspace, "opencode.json"), JSON.stringify(projectConfig, null, 2), { mode: 0o644 });
 
     for (const skill of identity.skills) {

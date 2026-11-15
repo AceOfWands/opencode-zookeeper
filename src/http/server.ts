@@ -10,6 +10,7 @@ import { IdentityCatalogEditor } from "../identity/catalog-editor.js";
 import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
 import type { AgentManager } from "../agents/manager.js";
 import type { AgentRegistry } from "../agents/registry.js";
+import { registerAgentMcpServer } from "../mcp/server.js";
 
 const frontendRoot = path.resolve(process.cwd(), "frontend", "dist");
 
@@ -49,7 +50,7 @@ export function buildHttpServer(
   app.addHook("onRequest", async (request, reply) => {
     const pathname = request.url.split("?")[0];
     // The login shell and its bundled assets must load before the user can enter a token.
-    if ((pathname && (pathname === "/api/health" || pathname === "/" || pathname === "/index.html" || pathname.startsWith("/assets/"))) || !config.ADMIN_PASSWORD) return;
+    if ((pathname && (pathname === "/api/health" || pathname === "/mcp" || pathname === "/" || pathname === "/index.html" || pathname.startsWith("/assets/"))) || !config.ADMIN_PASSWORD) return;
     const authorization = request.headers.authorization ?? "";
     if (authorization !== `Bearer ${config.ADMIN_PASSWORD}`) {
       return reply.code(401).send({ error: "Unauthorized" });
@@ -57,6 +58,7 @@ export function buildHttpServer(
   });
 
   app.get("/api/health", async () => ({ status: "ok", timestamp: new Date().toISOString() }));
+  registerAgentMcpServer(app, manager, registry);
 
   // Same-origin static UI; all API calls remain protected by the Bearer hook above.
   app.register(fastifyStatic, {

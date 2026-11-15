@@ -28,6 +28,8 @@ interface InstanceState {
   lastInteractionAt?: number;
 }
 
+const MAX_SLACK_FILE_SIZE = 50 * 1024 * 1024;
+
 function isNotFound(error: unknown): boolean {
   return typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === 404;
 }
@@ -451,6 +453,57 @@ export class AgentManager {
     if (!instance || instance.status === "stopped") return;
     await this.stop(instance.id);
     logger.info({ instanceId: instance.id, channelId }, "Stopped agent for archived Slack channel");
+  }
+
+  async sendSlackFile(id: string, requestedPath: string, comment?: string): Promise<void> {
+    const instance = this.registry.get(id);
+    if (!instance) throw new Error("Agent not found");
+    if (!instance.slackChannelId) throw new Error("Agent has no Slack channel");
+    if (instance.status !== "running" && instance.status !== "idle") {
+      throw new Error("Agent must be running to send files");
+    }
+
+    const root = path.join(config.instanceRoot, id);
+    const snapshot = JSON.parse(await fs.readFile(path.join(root, "identity-snapshot.json"), "utf8")) as {
+      manifest?: { outputs?: { files?: boolean } };
+    };
+    if (snapshot.manifest?.outputs?.files !== true) {
+      throw new Error("File output is not enabled for this agent");
+    }
+
+    if (!requestedPath || requestedPath.includes("\\") || requestedPath.includes("\0")) {
+      throw new Error("File path must be a workspace-relative POSIX path");
+    }
+    const workspacePath = requestedPath.startsWith("/workspace/")
+      ? requestedPath.slice("/workspace/".length)
+      : requestedPath;
+    if (path.posix.isAbsolute(workspacePath)) {
+      throw new Error("File path must be inside /workspace");
+    }
+    const normalizedPath = path.posix.normalize(workspacePath);
+    if (normalizedPath === "." || normalizedPath === ".." || normalizedPath.startsWith("../")) {
+      throw new Error("File path must identify a file inside /workspace");
+    }
+
+    const workspace = await fs.realpath(path.join(root, "workspace"));
+    const filePath = path.resolve(workspace, ...normalizedPath.split("/"));
+    const realFilePath = await fs.realpath(filePath);
+    const relativeFilePath = path.relative(workspace, realFilePath);
+    if (!relativeFilePath || relativeFilePath === ".." || relativeFilePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativeFilePath)) {
+      throw new Error("File path must resolve inside /workspace");
+    }
+    const stat = await fs.stat(realFilePath);
+    if (!stat.isFile()) throw new Error("Only regular files can be sent to Slack");
+    if (stat.size > MAX_SLACK_FILE_SIZE) throw new Error("Slack file exceeds the 50 MB limit");
+    const content = await fs.readFile(realFilePath);
+    if (content.byteLength > MAX_SLACK_FILE_SIZE) throw new Error("Slack file exceeds the 50 MB limit");
+
+    await this.slack.uploadFile(
+      instance.slackChannelId,
+      path.basename(realFilePath).replace(/[\r\n]/g, "_"),
+      content,
+      comment
+    );
   }
 
   isProcessingInteraction(id: string): boolean {

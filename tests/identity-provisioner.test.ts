@@ -1,0 +1,58 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { config } from "../src/config.js";
+import { IdentityProvisioner } from "../src/identity/provisioner.js";
+import type { ResolvedIdentity } from "../src/types.js";
+
+let tempRoot: string | undefined;
+const originalInstanceRoot = config.instanceRoot;
+
+afterEach(async () => {
+  config.instanceRoot = originalInstanceRoot;
+  if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
+  tempRoot = undefined;
+});
+
+describe("identity file output provisioning", () => {
+  it("adds the authenticated remote MCP server only when file output is enabled", async () => {
+    tempRoot = await mkdtemp(path.join(os.tmpdir(), "identity-mcp-"));
+    config.instanceRoot = tempRoot;
+    const provisioner = new IdentityProvisioner();
+    const baseIdentity: ResolvedIdentity = {
+      manifest: {
+        id: "test-identity",
+        name: "Test identity",
+        version: "1.0.0",
+        files: { instructions: "AGENTS.md", opencode: "opencode.json" },
+        outputs: { text: true, files: true }
+      },
+      root: tempRoot,
+      instructions: "Test instructions",
+      opencodeConfig: { mcp: { servers: { existing: { type: "remote", url: "https://example.test/mcp" } } } },
+      repositories: [],
+      skills: [],
+      fingerprint: "test"
+    };
+
+    const enabled = await provisioner.prepare(baseIdentity, "agent-enabled");
+    const enabledConfig = JSON.parse(await readFile(path.join(enabled.workspace, "opencode.json"), "utf8"));
+    expect(enabledConfig.mcp.servers["zookeeper-slack"]).toEqual({
+      type: "remote",
+      url: config.AGENT_MCP_URL,
+      oauth: false,
+      codemode: false,
+      headers: { Authorization: "Bearer agent-enabled" }
+    });
+    expect(enabledConfig.mcp.servers.existing).toEqual({ type: "remote", url: "https://example.test/mcp" });
+
+    const disabledIdentity = {
+      ...baseIdentity,
+      manifest: { ...baseIdentity.manifest, outputs: { text: true as const, files: false } }
+    };
+    const disabled = await provisioner.prepare(disabledIdentity, "agent-disabled");
+    const disabledConfig = JSON.parse(await readFile(path.join(disabled.workspace, "opencode.json"), "utf8"));
+    expect(disabledConfig.mcp.servers["zookeeper-slack"]).toBeUndefined();
+  });
+});

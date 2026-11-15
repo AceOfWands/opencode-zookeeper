@@ -44,6 +44,7 @@ interface EditableIdentity {
   instructions: string;
   userData?: string;
   opencodeConfig: Record<string, unknown>;
+  outputs: { text: boolean; files: boolean };
   environment: EnvironmentVariable[];
   ssh?: {
     key_ref: string;
@@ -66,6 +67,7 @@ interface IdentityDraft {
   instructions: string;
   userData: string;
   opencodeConfig: string;
+  outputFiles: boolean;
   environment: EnvironmentVariable[];
   sshKeyRef: string;
   sshMountPath: string;
@@ -87,6 +89,7 @@ interface IdentityPayload {
   instructions: string;
   userData: string;
   opencodeConfig: Record<string, unknown>;
+  outputs: { text: true; files: boolean };
   environment: EnvironmentVariable[];
   repositories: Array<{ url: string; branch?: string; destination: string }>;
   skills: Skill[];
@@ -115,6 +118,7 @@ function createDraft(identity?: EditableIdentity): IdentityDraft {
     instructions: identity?.instructions ?? "",
     userData: identity?.userData ?? "",
     opencodeConfig: JSON.stringify(identity?.opencodeConfig ?? {}, null, 2),
+    outputFiles: Boolean(identity?.outputs?.files),
     environment: identity?.environment.map(variable => ({ ...variable })) ?? [],
     sshKeyRef: identity?.ssh?.key_ref ?? "",
     sshMountPath: identity?.ssh?.mount_path ?? "",
@@ -311,6 +315,7 @@ export default function App() {
       instructions: "# Agent instructions\n\nDescribe the role, responsibilities and working principles of this agent.",
       userData: "",
       opencodeConfig: {},
+      outputs: { text: true, files: false },
       environment: [],
       repositories: [],
       skills: [],
@@ -368,6 +373,7 @@ export default function App() {
         instructions: draft.instructions,
         userData: draft.userData,
         opencodeConfig,
+        outputs: { text: true, files: draft.outputFiles },
         environment,
         repositories: draft.repositories
           .map(repository => ({
@@ -665,6 +671,20 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
           <label className="block text-sm">Display name<input value={draft.name} onChange={event => setField("name", event.currentTarget.value)} required maxLength={120} className={inputClass} placeholder="Software Architect" /></label>
           <label className="block text-sm">Version<input value={draft.version} onChange={event => setField("version", event.currentTarget.value)} required className={inputClass} placeholder="1.0.0" /></label>
           <label className="block text-sm sm:col-span-2">Description<input value={draft.description} onChange={event => setField("description", event.currentTarget.value)} maxLength={1000} className={inputClass} placeholder="Short description of this identity" /></label>
+        </div>
+      </section>
+
+      <section className={sectionClass}>
+        <div className="mb-4"><h2 className="font-semibold">Agent outputs</h2><p className="mt-1 text-sm text-slate-400">Choose which output types this agent can send to its Slack channel.</p></div>
+        <div className="space-y-3">
+          <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
+            <input type="checkbox" checked disabled className="accent-indigo-500" aria-label="Text output (always enabled)" />
+            <span><span className="block font-medium">Text</span><span className="mt-1 block text-xs text-slate-400">Always enabled.</span></span>
+          </label>
+          <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
+            <input type="checkbox" checked={draft.outputFiles} onChange={event => setField("outputFiles", event.currentTarget.checked)} className="accent-indigo-500" />
+            <span><span className="block font-medium">Files</span><span className="mt-1 block text-xs text-slate-400">Allow the agent to upload workspace files to its Slack channel.</span></span>
+          </label>
         </div>
       </section>
 

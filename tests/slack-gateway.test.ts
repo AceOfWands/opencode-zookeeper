@@ -11,7 +11,7 @@ const { app, appConstructor, eventHandlers, messageHandlers } = vi.hoisted(() =>
     message: vi.fn((handler: unknown) => messages.set("message", handler as (payload: unknown) => Promise<void>)),
     client: {
       conversations: { list: vi.fn() },
-      files: { info: vi.fn() },
+      files: { info: vi.fn(), uploadV2: vi.fn().mockResolvedValue({ ok: true }) },
       chat: { postMessage: vi.fn().mockResolvedValue({ ts: "question-ts" }) }
     },
     start: vi.fn(),
@@ -48,6 +48,7 @@ describe("SlackGateway channel lifecycle", () => {
     app.event.mockClear();
     app.message.mockClear();
     app.client.files.info.mockReset();
+    app.client.files.uploadV2.mockReset();
     app.client.chat.postMessage.mockClear();
   });
 
@@ -290,6 +291,25 @@ describe("SlackGateway channel lifecycle", () => {
       thread_ts: "question-ts",
       text: expect.stringContaining('"command": "npm test"')
     }));
+  });
+
+  it("uploads a file to the requested Slack channel", async () => {
+    const gateway = new SlackGateway({} as never, {} as never, vi.fn(), vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread: vi.fn(),
+      submitPermissionReply: vi.fn()
+    });
+    const content = Buffer.from("report");
+
+    await gateway.uploadFile("C-agent", "report.txt", content, "The report is ready");
+
+    expect(app.client.files.uploadV2).toHaveBeenCalledWith({
+      channel_id: "C-agent",
+      filename: "report.txt",
+      file: content,
+      initial_comment: "The report is ready"
+    });
   });
 
   it("does not let another Slack user decide a pending permission request", async () => {

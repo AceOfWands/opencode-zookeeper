@@ -23,6 +23,7 @@ const EnvSchema = z.object({
   OPENCODE_PORT: z.coerce.number().int().positive().default(4096),
   AGENT_STARTUP_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
   CONTAINER_NETWORK: z.string().optional(),
+  AGENT_MCP_URL: z.string().url().default("http://orchestrator:3000/mcp"),
   AGENT_MEMORY_LIMIT: z.string().default("2g"),
   AGENT_NANO_CPUS: z.coerce.number().int().positive().default(2_000_000_000),
   AUTONOMY_TICK_MS: z.coerce.number().int().positive().default(60_000),
