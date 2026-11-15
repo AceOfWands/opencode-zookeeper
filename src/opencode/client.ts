@@ -157,16 +157,19 @@ export class OpenCodeClient {
       if (!signal.aborted) await reader.cancel();
     }
   }
-  async waitForHealth(attempts = 40, delayMs = 1500): Promise<void> {
+  async waitForHealth(timeoutMs = 600_000, delayMs = 1500): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
     let last: unknown;
-    for (let i = 0; i < attempts; i++) {
+    do {
       try {
         const health = await this.health();
         if (health.healthy) return;
       } catch (error) { last = error; }
-      await new Promise(resolve => setTimeout(resolve, delayMs));
-    }
-    throw new Error(`OpenCode did not become healthy: ${String(last)}`);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(delayMs, remaining)));
+    } while (Date.now() < deadline);
+    throw new Error(`OpenCode did not become healthy within ${timeoutMs}ms${last ? `: ${String(last)}` : ""}`);
   }
   static extractText(message: OpenCodeMessage): string {
     return (message.parts ?? [])

@@ -104,7 +104,7 @@ export class SlackGateway {
           text: `Created *${escapeSlackText(displayName)}* with identity \`${instance.identityId}@${instance.identityVersion}\` in ${channel}.`
         });
       } catch (error) {
-        logger.error({ error, userId: command.user_id, identityId }, "Slack agent creation failed");
+        logger.error({ err: error, userId: command.user_id, identityId }, "Slack agent creation failed");
         await respond({ response_type: "ephemeral", replace_original: true, text: "Could not create the agent. Check the identity ID and orchestrator logs." });
       }
     });

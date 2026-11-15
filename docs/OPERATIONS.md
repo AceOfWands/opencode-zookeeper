@@ -30,6 +30,16 @@ Set `CONTAINER_RUNTIME=podman` for diagnostics/documentation, but the implementa
 
 The app creates a private channel and invites the configured owner and bot. Slack scopes and events must be enabled and the app reinstalled. Slack may reject channel names that already exist or contain unsupported characters; generated names include a short instance suffix.
 
+## Agent startup and user data
+
+An identity's optional `user_data` script runs synchronously inside the new
+container before OpenCode starts. While it runs, the container can be active
+without its OpenCode health endpoint being available. Agent creation waits up to
+`AGENT_STARTUP_TIMEOUT_MS` for OpenCode to become healthy; the default is
+600,000 ms (10 minutes). Increase this value if expected initialization takes
+longer. If the limit is reached, inspect the agent container logs and confirm
+whether the script is still running before retrying agent creation.
+
 ## Agent state
 
 OpenCode's persistent data directory is mounted from `instances/<id>/opencode-state`. A small `instance-state.json` stores the OpenCode session ID and scheduler timestamp outside SQLite. This is operational linkage, not a transcript store. Conversation messages remain in OpenCode's own state.

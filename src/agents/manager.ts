@@ -123,7 +123,7 @@ export class AgentManager {
     // Container IP is resolved on the host-side Docker network by inspection below.
     const endpoint = await this.resolveContainerEndpoint(containerId);
     const client = new OpenCodeClient(endpoint, this.registry.getOpenCodePassword(id));
-    await client.waitForHealth();
+    await client.waitForHealth(config.AGENT_STARTUP_TIMEOUT_MS);
     let state: InstanceState = { identityFingerprint: identity.fingerprint };
     try { state = JSON.parse(await fs.readFile(this.stateFile(id), "utf8")) as InstanceState; } catch { /* first start */ }
     if (!state.sessionId) {
