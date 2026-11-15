@@ -525,28 +525,38 @@ export default function App() {
                 {agentsCheckedAt ? "No agent instances found." : "Loading agent instances..."}
               </p>
             ) : (
-              <ul className="space-y-2">
+              <ul className="divide-y divide-slate-800">
                 {agents.map(agent => (
-                  <li key={agent.id} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="min-w-0 truncate text-sm font-medium" title={agent.displayName}>{agent.displayName}</h3>
-                      <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium capitalize ${agentStatusClass(agent.status)}`}>
+                  <li
+                    key={agent.id}
+                    title={`${agent.identityId} · v${agent.identityVersion} · ${agent.containerName} · Created ${new Date(agent.createdAt).toLocaleString()}`}
+                    className="flex min-w-0 items-center justify-between gap-2 py-2"
+                  >
+                    <div className="min-w-0">
+                      <h3 className="truncate text-sm font-medium" title={agent.displayName}>{agent.displayName}</h3>
+                      <p className="truncate font-mono text-[10px] text-slate-500">{agent.id}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium capitalize ${agentStatusClass(agent.status)}`}>
                         {agent.status}
                       </span>
+                      <button
+                        type="button"
+                        disabled={deletingAgentId !== null}
+                        onClick={() => void handleDeleteAgent(agent)}
+                        aria-label={deletingAgentId === agent.id ? "Deleting agent" : `Delete agent ${agent.displayName}`}
+                        title={deletingAgentId === agent.id ? "Deleting..." : "Delete agent"}
+                        className="grid size-7 place-items-center rounded-lg border border-rose-900/70 text-rose-300 hover:bg-rose-950/60 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                      >
+                        {deletingAgentId === agent.id ? (
+                          <span aria-hidden="true" className="text-xs">...</span>
+                        ) : (
+                          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="size-4">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M4 7h16M10 11v6m4-6v6M5.5 7l1 13h11l1-13M9 7V4h6v3" />
+                          </svg>
+                        )}
+                      </button>
                     </div>
-                    <p className="mt-1 truncate text-xs text-slate-500" title={`${agent.identityId} · v${agent.identityVersion}`}>
-                      {agent.identityId} · v{agent.identityVersion}
-                    </p>
-                    <p className="mt-1 truncate text-xs text-slate-500" title={agent.containerName}>{agent.containerName}</p>
-                    <p className="mt-1 text-[10px] text-slate-600">Created {new Date(agent.createdAt).toLocaleString()}</p>
-                    <button
-                      type="button"
-                      disabled={deletingAgentId !== null}
-                      onClick={() => void handleDeleteAgent(agent)}
-                      className="mt-2 rounded-lg border border-rose-900/70 px-2 py-1 text-xs text-rose-300 hover:bg-rose-950/60 disabled:opacity-40 cursor-pointer"
-                    >
-                      {deletingAgentId === agent.id ? "Deleting..." : "Delete agent"}
-                    </button>
                   </li>
                 ))}
               </ul>
