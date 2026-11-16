@@ -1,5 +1,19 @@
 export interface OpenCodeSession { id: string; title?: string }
 export interface OpenCodeMessage { info?: { id?: string; role?: string }; parts?: Array<{ type?: string; text?: string }> }
+export interface OpenCodeProvider { id: string; name: string }
+export interface OpenCodeProviderList {
+  all: OpenCodeProvider[];
+  connected: string[];
+}
+export interface OpenCodeProviderAuthMethod {
+  type: "oauth" | "api";
+  label: string;
+}
+export interface OpenCodeOAuthAuthorization {
+  url: string;
+  method: "auto" | "code";
+  instructions: string;
+}
 export interface OpenCodeQuestion {
   header?: string;
   question: string;
@@ -79,6 +93,21 @@ export class OpenCodeClient {
 
   health(): Promise<{ healthy: boolean; version: string }> {
     return this.request("GET", "/global/health");
+  }
+  providers(): Promise<OpenCodeProviderList> {
+    return this.request("GET", "/provider");
+  }
+  providerAuthMethods(): Promise<Record<string, OpenCodeProviderAuthMethod[]>> {
+    return this.request("GET", "/provider/auth");
+  }
+  authorizeProviderOAuth(providerId: string, method: number): Promise<OpenCodeOAuthAuthorization | undefined> {
+    return this.request("POST", `/provider/${encodeURIComponent(providerId)}/oauth/authorize`, { method });
+  }
+  providerOAuthCallback(providerId: string, method: number, code?: string): Promise<boolean> {
+    return this.request("POST", `/provider/${encodeURIComponent(providerId)}/oauth/callback`, {
+      method,
+      ...(code === undefined ? {} : { code })
+    });
   }
   createSession(title: string): Promise<OpenCodeSession> {
     return this.request("POST", "/session", { title });

@@ -24,7 +24,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 
 ## Quick start (Docker)
 
-1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`. Enable Interactivity & Shortcuts and register the `/identities` and `/agent-create` slash commands; with Socket Mode, no public request URL is needed.
+1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`. Enable Interactivity & Shortcuts and register the `/identities`, `/agent-create`, and `/agent-oauth` slash commands; with Socket Mode, no public request URL is needed.
 2. Configure bot scopes: `chat:write`, `files:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `files:read`, `users:read`, `app_mentions:read`. Subscribe to `message.channels`, `message.groups`, `channel_archive`, `channel_deleted` and `group_deleted`. Reinstall the app after changing scopes. Slack's Events API does not deliver the private-channel `group_archive` event; private-channel archives are therefore ignored.
 3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID and a random `ADMIN_PASSWORD` (at least 24 characters). To enable audio messages, also set `TRANSCRIPTION_API_KEY` and `TRANSCRIPTION_API_BASE_URL` to credentials and the base URL of an OpenAI-compatible transcription API; both settings are required together. `TRANSCRIPTION_MODEL` defaults to `whisper-1`. Alternatively, unset `ADMIN_PASSWORD`, set `ADMIN_SECRET_FILE=/run/admin-secrets/admin-password`, place the password in `secrets/admin/admin-password`, and configure `HOST_ADMIN_SECRETS_DIR` to its host directory. If both password settings are supplied, `ADMIN_PASSWORD` takes precedence.
 4. Add an identity under `identity-catalog/identities/`.
@@ -44,7 +44,7 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
    ```
 8. The orchestrator creates a private Slack channel, invites the configured owner (the bot is already a member), provisions the workspace, starts OpenCode and creates a session. Message the agent in that channel.
 
-The configured Slack owner can use `/identities` to list valid identity IDs, then create an instance with `/agent-create <identity-id> <agent name>`. For example: `/agent-create software-architect Alex`. The command replies privately with the new agent's Slack channel. The orchestrator stores each agent's OpenCode server password in SQLite, so protect the database file and its backups accordingly.
+The configured Slack owner can use `/identities` to list valid identity IDs, then create an instance with `/agent-create <identity-id> <agent name>`. For example: `/agent-create software-architect Alex`. The command replies privately with the new agent's Slack channel. In an agent channel, use `/agent-oauth providers` to list providers, `/agent-oauth authorize <provider-id>` to start OAuth, then `/agent-oauth callback <provider-id> [code]` after browser authorization. These commands are restricted to `SLACK_OWNER_USER_ID`. The orchestrator stores each agent's OpenCode server password in SQLite, so protect the database file and its backups accordingly.
 
 ### Podman
 
@@ -134,7 +134,7 @@ The default profile is intentionally restrictive. `bash` is denied, edits requir
 
 OpenCode HTTP API is accessed internally from the orchestrator using `opencode serve`. Each agent uses a unique `OPENCODE_SERVER_PASSWORD` with HTTP Basic authentication. When the orchestrator runs in Docker, no OpenCode port is published on the host; when it runs directly on the host, each agent gets an ephemeral port bound only to `127.0.0.1`.
 
-The OpenCode API is version-sensitive. This implementation uses `/global/health`, `/session`, `/session/:id/message`, `/session/:id/prompt_async`, `/session/:id/message`, `/event`, `/question/:id/reply` and `/session/:id/permissions/:permissionID`. Review `GET /doc` for the exact OpenAPI contract in the deployed image.
+The OpenCode API is version-sensitive. This implementation uses `/global/health`, `/session`, `/session/:id/message`, `/session/:id/prompt_async`, `/event`, `/question/:id/reply`, `/session/:id/permissions/:permissionID`, `/provider`, `/provider/auth`, and `/provider/:id/oauth/{authorize,callback}`. The official V1 server documentation lists the provider route as `/provider` (not `/api/provider`). Review `GET /doc` for the exact OpenAPI contract in the deployed image.
 
 ## API
 

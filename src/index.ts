@@ -36,7 +36,10 @@ channelId => manager.destroyByChannel(channelId), {
   getPendingByThread: (channelId, threadTs) => manager.getPendingQuestion(channelId, threadTs),
   submitAnswer: (question, userId, text) => manager.replyToQuestion(question, userId, text),
   getPendingPermissionByThread: (channelId, threadTs) => manager.getPendingPermission(channelId, threadTs),
-  submitPermissionReply: (permission, userId, reply) => manager.replyToPermission(permission, userId, reply)
+  submitPermissionReply: (permission, userId, reply) => manager.replyToPermission(permission, userId, reply),
+  listProviderAuth: instanceId => manager.listProviderAuth(instanceId),
+  authorizeProviderOAuth: (instanceId, providerId) => manager.authorizeProviderOAuth(instanceId, providerId),
+  completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code)
 });
 manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, slack, environmentSecrets);
 

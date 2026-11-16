@@ -20,3 +20,37 @@ it("reports when OpenCode does not become healthy before the timeout", async () 
   await expect(client.waitForHealth(0, 0)).rejects.toThrow("OpenCode did not become healthy within 0ms");
   expect(health).toHaveBeenCalledOnce();
 });
+
+it("uses the provider and OAuth endpoints with the selected auth method", async () => {
+  const responses: unknown[] = [
+    { all: [{ id: "github-copilot", name: "GitHub Copilot" }], default: {}, connected: [] },
+    { "github-copilot": [{ type: "oauth", label: "Login with GitHub" }] },
+    { url: "https://github.com/login/device", method: "code", instructions: "Enter the device code." },
+    true
+  ];
+  const fetchMock = vi.fn(async (_input: unknown, _init?: unknown) =>
+    new Response(JSON.stringify(responses.shift()), { status: 200 })
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await client.providers();
+    await client.providerAuthMethods();
+    await client.authorizeProviderOAuth("github-copilot", 0);
+    await client.providerOAuthCallback("github-copilot", 0, "device-code");
+
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
+      "http://localhost/provider",
+      "http://localhost/provider/auth",
+      "http://localhost/provider/github-copilot/oauth/authorize",
+      "http://localhost/provider/github-copilot/oauth/callback"
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1] && (fetchMock.mock.calls[2][1] as RequestInit).body)))
+      .toEqual({ method: 0 });
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1] && (fetchMock.mock.calls[3][1] as RequestInit).body)))
+      .toEqual({ method: 0, code: "device-code" });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

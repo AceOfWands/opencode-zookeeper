@@ -4,7 +4,13 @@ import { logger } from "../logger.js";
 import type { AgentRegistry } from "../agents/registry.js";
 import type { AgentInstance } from "../types.js";
 import type { IdentityCatalog } from "../identity/catalog.js";
-import type { OpenCodePermissionRequest, OpenCodeQuestionRequest, OpenCodePermissionReply } from "../opencode/client.js";
+import type {
+  OpenCodeOAuthAuthorization,
+  OpenCodePermissionRequest,
+  OpenCodeQuestionRequest,
+  OpenCodePermissionReply,
+  OpenCodeProvider
+} from "../opencode/client.js";
 import type { PendingAgentQuestion } from "../agents/questions.js";
 import type { PendingAgentPermission } from "../agents/permissions.js";
 import { AudioTranscriber } from "./audio-transcriber.js";
@@ -32,6 +38,13 @@ interface InteractionCallbacks {
     userId: string,
     reply: OpenCodePermissionReply
   ) => Promise<void>;
+  listProviderAuth: (instanceId: string) => Promise<{
+    providers: OpenCodeProvider[];
+    connected: string[];
+    oauthProviders: string[];
+  }>;
+  authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
+  completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
 }
 
 function splitSlackText(value: string, limit = 35_000): string[] {
@@ -130,6 +143,88 @@ export class SlackGateway {
         logger.error({ err: error, userId: command.user_id, identityId }, "Slack agent creation failed");
         await respond({ response_type: "ephemeral", replace_original: true, text: "Could not create the agent. Check the identity ID and orchestrator logs." });
       }
+    });
+    this.app.command("/agent-oauth", async ({ ack, command, respond }) => {
+      if (command.user_id !== config.SLACK_OWNER_USER_ID) {
+        await ack({ response_type: "ephemeral", text: "Only the configured Slack owner can use this command." });
+        return;
+      }
+      const instance = this.registry.getByChannel(command.channel_id);
+      if (!instance) {
+        await ack({ response_type: "ephemeral", text: "Use this command in an agent's private channel." });
+        return;
+      }
+      const args = command.text.trim().split(/\s+/).filter(Boolean);
+      const action = args[0];
+      const providerId = args[1];
+      const code = args[2];
+      if (
+        action === "providers" && args.length === 1
+      ) {
+        await ack({ response_type: "ephemeral", text: "Loading providers…" });
+        try {
+          const result = await this.interactionCallbacks.listProviderAuth(instance.id);
+          const oauthProviders = new Set(result.oauthProviders);
+          const lines = result.providers.slice(0, 100).map(provider => {
+            const flags = [
+              result.connected.includes(provider.id) ? "connected" : undefined,
+              oauthProviders.has(provider.id) ? "OAuth" : undefined
+            ].filter(Boolean);
+            return `• ${escapeSlackText(provider.id)} — ${escapeSlackText(provider.name)}${flags.length ? ` (${flags.join(", ")})` : ""}`;
+          });
+          const text = lines.length
+            ? `Available providers:\n${lines.join("\n")}${result.providers.length > 100 ? `\n…and ${result.providers.length - 100} more.` : ""}`
+            : "No providers are available.";
+          await respond({ response_type: "ephemeral", replace_original: true, text, mrkdwn: false });
+        } catch (error) {
+          logger.error({ err: error, userId: command.user_id, instanceId: instance.id }, "Slack provider listing failed");
+          await respond({ response_type: "ephemeral", replace_original: true, text: "Could not list providers. Check the orchestrator logs." });
+        }
+        return;
+      }
+      if (action === "authorize" && providerId && args.length === 2) {
+        await ack({ response_type: "ephemeral", text: `Starting OAuth for ${providerId}…` });
+        try {
+          const authorization = await this.interactionCallbacks.authorizeProviderOAuth(instance.id, providerId);
+          await respond({
+            response_type: "ephemeral",
+            replace_original: true,
+            text: [
+              `OAuth authorization started for ${providerId}.`,
+              authorization.url,
+              authorization.instructions,
+              authorization.method === "auto"
+                ? `After authorizing in the browser, run \`/agent-oauth callback ${providerId}\`.`
+                : `After authorizing in the browser, run \`/agent-oauth callback ${providerId} <code>\`.`
+            ].map(escapeSlackText).join("\n"),
+            mrkdwn: false
+          });
+        } catch (error) {
+          logger.error({ err: error, userId: command.user_id, instanceId: instance.id, providerId }, "Slack provider OAuth authorization failed");
+          await respond({ response_type: "ephemeral", replace_original: true, text: "Could not start OAuth. Check the provider ID and orchestrator logs." });
+        }
+        return;
+      }
+      if (action === "callback" && providerId && args.length <= 3 && (!code || code.length <= 2048)) {
+        await ack({ response_type: "ephemeral", text: `Completing OAuth for ${providerId}…` });
+        try {
+          await this.interactionCallbacks.completeProviderOAuth(instance.id, providerId, code);
+          await respond({
+            response_type: "ephemeral",
+            replace_original: true,
+            text: `OAuth authentication completed for ${providerId}.`,
+            mrkdwn: false
+          });
+        } catch (error) {
+          logger.error({ err: error, userId: command.user_id, instanceId: instance.id, providerId }, "Slack provider OAuth callback failed");
+          await respond({ response_type: "ephemeral", replace_original: true, text: "Could not complete OAuth. Check the code and orchestrator logs." });
+        }
+        return;
+      }
+      await ack({
+        response_type: "ephemeral",
+        text: "Usage: `/agent-oauth providers`, `/agent-oauth authorize <provider-id>`, or `/agent-oauth callback <provider-id> [code]`."
+      });
     });
     this.app.event("channel_archive", async ({ event }) => this.handleChannelArchived(event.channel));
     this.app.event("channel_deleted", async ({ event }) => this.handleChannelDeleted(event.channel));

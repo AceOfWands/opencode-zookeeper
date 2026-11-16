@@ -16,7 +16,9 @@ import {
   isOpenCodePermissionRequest,
   isOpenCodeQuestionRequest,
   OpenCodeClient,
-  type OpenCodePermissionReply
+  type OpenCodePermissionReply,
+  type OpenCodeOAuthAuthorization,
+  type OpenCodeProvider
 } from "../opencode/client.js";
 import { AGENT_HOME, createContainerEnvironment } from "./container-environment.js";
 import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
@@ -290,6 +292,69 @@ export class AgentManager {
     const runtime = this.runtime as ContainerRuntime & { endpointFor?: (id: string, port: number) => Promise<string> };
     if (runtime.endpointFor) return runtime.endpointFor(containerId, config.OPENCODE_PORT);
     throw new Error("ContainerRuntime.endpointFor is not implemented. Configure a user-defined network and implement endpoint discovery.");
+  }
+
+  private async withOpenCodeClient<T>(id: string, action: (client: OpenCodeClient) => Promise<T>): Promise<T> {
+    this.activeInteractions.set(id, (this.activeInteractions.get(id) ?? 0) + 1);
+    try {
+      const idleStop = this.idleStops.get(id);
+      if (idleStop) await idleStop;
+      await this.ensureRunning(id);
+      const instance = this.registry.get(id);
+      if (!instance?.containerId || !instance.opencodeUrl || instance.status !== "running") {
+        throw new Error("Agent is not running");
+      }
+      const statePath = this.stateFile(id);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      state.lastInteractionAt = Date.now();
+      await fs.writeFile(statePath, JSON.stringify(state, null, 2), { mode: 0o600 });
+      return await action(new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id)));
+    } finally {
+      const remaining = (this.activeInteractions.get(id) ?? 1) - 1;
+      if (remaining > 0) this.activeInteractions.set(id, remaining);
+      else this.activeInteractions.delete(id);
+    }
+  }
+
+  async listProviderAuth(instanceId: string): Promise<{
+    providers: OpenCodeProvider[];
+    connected: string[];
+    oauthProviders: string[];
+  }> {
+    return this.withOpenCodeClient(instanceId, async client => {
+      const [providers, methods] = await Promise.all([
+        client.providers(),
+        client.providerAuthMethods()
+      ]);
+      return {
+        providers: providers.all,
+        connected: providers.connected,
+        oauthProviders: Object.entries(methods)
+          .filter(([, authMethods]) => authMethods.some(method => method.type === "oauth"))
+          .map(([providerId]) => providerId)
+      };
+    });
+  }
+
+  async authorizeProviderOAuth(instanceId: string, providerId: string): Promise<OpenCodeOAuthAuthorization> {
+    return this.withOpenCodeClient(instanceId, async client => {
+      const methods = await client.providerAuthMethods();
+      const methodIndex = methods[providerId]?.findIndex(method => method.type === "oauth") ?? -1;
+      if (methodIndex < 0) throw new Error(`Provider '${providerId}' does not offer OAuth authentication`);
+      const authorization = await client.authorizeProviderOAuth(providerId, methodIndex);
+      if (!authorization) throw new Error(`Provider '${providerId}' returned no OAuth authorization details`);
+      return authorization;
+    });
+  }
+
+  async completeProviderOAuth(instanceId: string, providerId: string, code?: string): Promise<void> {
+    await this.withOpenCodeClient(instanceId, async client => {
+      const methods = await client.providerAuthMethods();
+      const methodIndex = methods[providerId]?.findIndex(method => method.type === "oauth") ?? -1;
+      if (methodIndex < 0) throw new Error(`Provider '${providerId}' does not offer OAuth authentication`);
+      const accepted = await client.providerOAuthCallback(providerId, methodIndex, code);
+      if (!accepted) throw new Error(`Provider '${providerId}' did not accept the OAuth callback`);
+    });
   }
 
   async sendMessage(id: string, text: string): Promise<string> {
