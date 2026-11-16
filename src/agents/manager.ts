@@ -855,8 +855,11 @@ export class AgentManager {
       if (result.exitCode !== 0) {
         throw new Error(result.output.trim() || `Git repository root lookup failed (exit code ${result.exitCode})`);
       }
-      if (result.output.trim() !== containerDirectory) {
-        throw new Error("Configured destination is not the root of a Git repository");
+      const actualRoot = result.output.trim();
+      if (actualRoot !== containerDirectory) {
+        throw new Error(
+          `Configured destination is not the root of a Git repository (expected ${containerDirectory}, got ${actualRoot || "no root"})`
+        );
       }
     };
     const assertConfiguredUpstream = async (helperId: string, push: boolean): Promise<string> => {

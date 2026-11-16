@@ -1,6 +1,7 @@
 import Docker from "dockerode";
 import fs from "node:fs/promises";
 import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
 import type { BindMount, ContainerRuntime, ContainerStatusUpdate, CreateContainerSpec } from "./container-runtime.js";
@@ -88,32 +89,45 @@ export class DockerRuntime implements ContainerRuntime {
       Cmd: [command, ...args],
       AttachStdout: true,
       AttachStderr: true,
-      Tty: true,
+      Tty: false,
       User: "agent",
       WorkingDir: workingDirectory,
       Env: Object.entries(env).map(([key, value]) => `${key}=${value}`)
     });
     const stream = await execution.start({ hijack: true, stdin: false });
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
     const maxOutputLength = 64 * 1024;
     let output = "";
     let truncated = false;
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
+    const collect = (chunk: Buffer | string) => {
+      const text = Buffer.isBuffer(chunk) ? chunk.toString() : chunk;
+      const remaining = maxOutputLength - output.length;
+      if (remaining > 0) output += text.slice(0, remaining);
+      if (text.length > remaining) truncated = true;
+    };
+    stdout.on("data", collect);
+    stderr.on("data", collect);
+    const drained = new Promise<void>((resolve, reject) => {
+      let endedStreams = 0;
       const finish = () => {
-        if (settled) return;
-        settled = true;
-        resolve();
+        endedStreams++;
+        if (endedStreams === 2) resolve();
       };
-      stream.on("data", chunk => {
-        const text = Buffer.isBuffer(chunk) ? chunk.toString() : String(chunk);
-        const remaining = maxOutputLength - output.length;
-        if (remaining > 0) output += text.slice(0, remaining);
-        if (text.length > remaining) truncated = true;
-      });
-      stream.once("end", finish);
-      stream.once("close", finish);
+      stdout.once("end", finish);
+      stderr.once("end", finish);
+      stdout.once("error", reject);
+      stderr.once("error", reject);
       stream.once("error", reject);
     });
+    const endOutputs = () => {
+      stdout.end();
+      stderr.end();
+    };
+    stream.once("end", endOutputs);
+    stream.once("close", endOutputs);
+    this.docker.modem.demuxStream(stream, stdout, stderr);
+    await drained;
     const result = await execution.inspect();
     return {
       output: truncated ? `${output}\n[output truncated]` : output,

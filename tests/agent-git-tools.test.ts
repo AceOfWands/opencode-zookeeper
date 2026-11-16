@@ -103,6 +103,10 @@ describe("agent Git tools", () => {
       GIT_CONFIG_KEY_9: "safe.directory",
       GIT_CONFIG_VALUE_9: "/workspace/service"
     }));
+
+    exec.mockImplementationOnce(async () => ({ output: "/workspace\n", exitCode: 0 }));
+    await expect(manager.gitRepositoryAction(agentId, "update", "service"))
+      .rejects.toThrow("expected /workspace/service, got /workspace");
   });
 
   it("mounts SSH credentials only in the helper and supplies a passphrase only to the SSH operation", async () => {

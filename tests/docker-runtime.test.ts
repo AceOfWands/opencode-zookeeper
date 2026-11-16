@@ -7,6 +7,7 @@ const {
   getImage,
   pull,
   followProgress,
+  demuxStream,
   getNetwork,
   createNetwork,
   getContainer,
@@ -17,6 +18,7 @@ const {
   getImage: vi.fn(),
   pull: vi.fn(),
   followProgress: vi.fn(),
+  demuxStream: vi.fn(),
   getNetwork: vi.fn(),
   createNetwork: vi.fn(),
   getContainer: vi.fn(),
@@ -29,7 +31,7 @@ vi.mock("dockerode", () => ({
     getEvents = getEvents;
     getImage = getImage;
     pull = pull;
-    modem = { followProgress };
+    modem = { followProgress, demuxStream };
     getNetwork = getNetwork;
     createNetwork = createNetwork;
     getContainer = getContainer;
@@ -45,6 +47,7 @@ describe("DockerRuntime", () => {
     getImage.mockReset().mockReturnValue({ inspect: vi.fn().mockResolvedValue({}) });
     pull.mockReset().mockResolvedValue({});
     followProgress.mockReset().mockImplementation((_stream, callback) => callback(null, []));
+    demuxStream.mockReset();
     getNetwork.mockReset().mockReturnValue({ inspect: vi.fn().mockResolvedValue({}), connect: vi.fn() });
     createNetwork.mockReset();
     containerExec.mockReset();
@@ -83,12 +86,24 @@ describe("DockerRuntime", () => {
 
   it("executes commands in the agent container as its unprivileged user", async () => {
     const stream = new PassThrough();
+    const output = Buffer.from("Already up to date.\n");
+    const frame = Buffer.alloc(8 + output.length);
+    frame[0] = 1;
+    frame.writeUInt32BE(output.length, 4);
+    output.copy(frame, 8);
     containerExec.mockResolvedValue({
       start: vi.fn().mockImplementation(async () => {
-        queueMicrotask(() => stream.end("Already up to date.\n"));
+        queueMicrotask(() => stream.end(frame));
         return stream;
       }),
       inspect: vi.fn().mockResolvedValue({ ExitCode: 0 })
+    });
+    demuxStream.mockImplementation((source, stdout, stderr) => {
+      source.on("data", chunk => stdout.write(Buffer.from(chunk).subarray(8)));
+      source.once("end", () => {
+        stdout.end();
+        stderr.end();
+      });
     });
     const runtime = new DockerRuntime();
 
@@ -99,11 +114,12 @@ describe("DockerRuntime", () => {
       Cmd: ["git", "pull", "--ff-only"],
       AttachStdout: true,
       AttachStderr: true,
-      Tty: true,
+      Tty: false,
       User: "agent",
       WorkingDir: "/workspace/service",
       Env: ["GIT_TERMINAL_PROMPT=0"]
     });
+    expect(demuxStream).toHaveBeenCalledWith(stream, expect.any(PassThrough), expect.any(PassThrough));
   });
 
   it("pulls a missing image before creating its container", async () => {
