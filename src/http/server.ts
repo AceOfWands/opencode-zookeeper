@@ -8,6 +8,7 @@ import type { IdentityCatalog } from "../identity/catalog.js";
 import { IdentityCatalogWriter } from "../identity/catalog-writer.js";
 import { IdentityCatalogEditor } from "../identity/catalog-editor.js";
 import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
+import { inspectSshKey, verifySshKeyPassphrase } from "../identity/ssh-key.js";
 import type { AgentManager } from "../agents/manager.js";
 import type { AgentRegistry } from "../agents/registry.js";
 import { registerAgentMcpServer } from "../mcp/server.js";
@@ -34,14 +35,59 @@ export function buildHttpServer(
   const editor = new IdentityCatalogEditor(catalog, environmentSecrets);
   const persistIdentity = async (
     body: unknown,
-    write: (payload: Record<string, unknown>) => Promise<void>
+    write: (payload: Record<string, unknown>) => Promise<void>,
+    existingSsh?: { key_ref: string; passphrase_secret?: string }
   ): Promise<void> => {
     if (!isRecord(body)) throw new Error("Identity body must be an object");
-    const prepared = environmentSecrets.prepare(body.environment);
+    const { sshPassphrase, ...identityBody } = body;
+    if (sshPassphrase !== undefined &&
+      (typeof sshPassphrase !== "string" || sshPassphrase.length > 8192 || /[\r\n]/.test(sshPassphrase))) {
+      throw new Error("SSH passphrase must be a single line of at most 8192 characters");
+    }
+    const prepared = environmentSecrets.prepare(identityBody.environment);
+    const createdSecretIds = [...prepared.createdSecretIds];
     try {
-      await write(withEnvironment(body, prepared.environment));
+      const payload = withEnvironment(identityBody, prepared.environment);
+      if (payload.ssh !== undefined) {
+        if (!isRecord(payload.ssh) || typeof payload.ssh.key_ref !== "string") {
+          throw new Error("SSH configuration requires a key reference");
+        }
+        const ssh = { ...payload.ssh };
+        delete ssh.passphrase_secret;
+        if (typeof ssh.key_ref !== "string") throw new Error("SSH configuration requires a key reference");
+        const keyRef = ssh.key_ref.trim();
+        const passphrase = typeof sshPassphrase === "string" ? sshPassphrase : "";
+        const requiresPassphrase = await inspectSshKey(keyRef);
+        let passphraseSecret: string | undefined;
+        if (requiresPassphrase) {
+          if (passphrase) {
+            if (!await verifySshKeyPassphrase(keyRef, passphrase)) {
+              throw new Error("The SSH key passphrase is incorrect");
+            }
+            const stored = environmentSecrets.storeSecret(passphrase);
+            passphraseSecret = stored.reference;
+            createdSecretIds.push(stored.id);
+          } else if (existingSsh &&
+            existingSsh.key_ref === keyRef &&
+            existingSsh.passphrase_secret &&
+            environmentSecrets.hasSecret(existingSsh.passphrase_secret)) {
+            passphraseSecret = existingSsh.passphrase_secret;
+          } else {
+            throw new Error("Enter the passphrase for this SSH key");
+          }
+        } else if (passphrase) {
+          throw new Error("This SSH key does not require a passphrase");
+        }
+        payload.ssh = {
+          ...ssh,
+          ...(passphraseSecret ? { passphrase_secret: passphraseSecret } : {})
+        };
+      } else if (sshPassphrase) {
+        throw new Error("An SSH key is required to save its passphrase");
+      }
+      await write(payload);
     } catch (error) {
-      try { environmentSecrets.rollback(prepared.createdSecretIds); }
+      try { environmentSecrets.rollback(createdSecretIds); }
       catch (cleanupError) { logger.error({ error: cleanupError }, "Could not roll back new identity secrets"); }
       throw error;
     }
@@ -69,6 +115,15 @@ export function buildHttpServer(
   });
 
   app.get("/api/identities", async () => catalog.list());
+  app.post("/api/ssh-keys/inspect", async (request, reply) => {
+    const parsed = z.object({ keyRef: z.string().trim().min(1).max(255) }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.message });
+    try {
+      return { requiresPassphrase: await inspectSshKey(parsed.data.keyRef) };
+    } catch (error) {
+      return reply.code(400).send({ error: String(error) });
+    }
+  });
   app.get("/api/identities/:id", async (request, reply) => {
     try {
       const { id } = request.params as { id: string };
@@ -86,7 +141,7 @@ export function buildHttpServer(
     try {
       const { id } = request.params as { id: string };
       const current = await catalog.resolve(id);
-      await persistIdentity(request.body, payload => writer.update(id, payload, current.fingerprint));
+      await persistIdentity(request.body, payload => writer.update(id, payload, current.fingerprint), current.manifest.ssh);
       return { success: true, id };
     } catch (error) {
       const message = String(error);

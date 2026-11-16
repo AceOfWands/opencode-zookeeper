@@ -20,6 +20,7 @@ export interface IdentityManifest {
     mount_path?: string;
     read_only?: boolean;
     mount_runtime?: boolean;
+    passphrase_secret?: string;
   };
   repositories?: RepositorySpec[];
   skills?: string[];

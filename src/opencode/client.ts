@@ -103,7 +103,7 @@ export class OpenCodeClient {
     return this.request(
       "POST",
       `/session/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`,
-      { reply }
+      { response: reply }
     );
   }
   async *events(signal: AbortSignal): AsyncGenerator<OpenCodeEvent> {

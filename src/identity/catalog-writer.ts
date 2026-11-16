@@ -29,7 +29,8 @@ const PayloadSchema = z.object({
     key_ref: z.string().trim().min(1).max(255),
     mount_path: z.string().trim().max(512).optional(),
     read_only: z.boolean().optional(),
-    mount_runtime: z.boolean().optional()
+    mount_runtime: z.boolean().optional(),
+    passphrase_secret: z.string().regex(/^secret:\/\/[0-9a-f-]{36}$/i).optional()
   }).strict().optional(),
   repositories: z.array(RepositorySchema).max(30).default([]),
   skills: z.array(z.object({

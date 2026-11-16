@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import { spawn } from "node:child_process";
 import { config } from "../config.js";
 import type { ResolvedIdentity } from "../types.js";
@@ -25,7 +26,7 @@ export function formatGitSshCommand(keyPath: string, platform: NodeJS.Platform =
 }
 
 export class IdentityProvisioner {
-  async prepare(identity: ResolvedIdentity, instanceId: string): Promise<{
+  async prepare(identity: ResolvedIdentity, instanceId: string, sshPassphrase?: string): Promise<{
     root: string; workspace: string; state: string; sshKeyPath?: string;
   }> {
     const root = path.join(config.instanceRoot, instanceId);
@@ -94,18 +95,41 @@ export class IdentityProvisioner {
       await fs.cp(skill.source, destination, { recursive: true });
     }
 
-    for (const repository of identity.repositories) {
-      const destination = path.resolve(workspace, repository.destination);
-      if (!destination.startsWith(workspace + path.sep)) throw new Error("Repository destination escapes workspace");
-      await fs.mkdir(path.dirname(destination), { recursive: true });
-      const args = ["clone", "--depth", "1"];
-      if (repository.branch) args.push("--branch", repository.branch);
-      args.push(repository.url, destination);
-      const env = { ...process.env };
-      if (sshKeyPath && repository.url.startsWith("git@")) {
-        env.GIT_SSH_COMMAND = formatGitSshCommand(sshKeyPath);
+    const hasSshRepositories = identity.repositories.some(repository =>
+      repository.url.startsWith("git@") || /^ssh:\/\//i.test(repository.url)
+    );
+    let askPassDirectory: string | undefined;
+    try {
+      let askPassPath: string | undefined;
+      if (sshPassphrase && hasSshRepositories) {
+        askPassDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "zookeeper-ssh-askpass-"));
+        askPassPath = path.join(askPassDirectory, process.platform === "win32" ? "askpass.cmd" : "askpass");
+        const askPassScript = process.platform === "win32"
+          ? `@echo off\r\n"%NODE_EXE%" -e "process.stdout.write(process.env.ZK_SSH_PASSPHRASE || '')"\r\n`
+          : "#!/bin/sh\nprintf '%s\\n' \"$ZK_SSH_PASSPHRASE\"\n";
+        await fs.writeFile(askPassPath, askPassScript, { mode: 0o700 });
       }
-      await run("git", args, workspace, env);
+      for (const repository of identity.repositories) {
+        const destination = path.resolve(workspace, repository.destination);
+        if (!destination.startsWith(workspace + path.sep)) throw new Error("Repository destination escapes workspace");
+        await fs.mkdir(path.dirname(destination), { recursive: true });
+        const args = ["clone", "--depth", "1"];
+        if (repository.branch) args.push("--branch", repository.branch);
+        args.push(repository.url, destination);
+        const env = { ...process.env };
+        const isSshRepository = repository.url.startsWith("git@") || /^ssh:\/\//i.test(repository.url);
+        if (sshKeyPath && isSshRepository) env.GIT_SSH_COMMAND = formatGitSshCommand(sshKeyPath);
+        if (sshPassphrase && askPassPath && isSshRepository) {
+          env.SSH_ASKPASS = askPassPath;
+          env.SSH_ASKPASS_REQUIRE = "force";
+          env.DISPLAY = env.DISPLAY ?? "zookeeper";
+          env.ZK_SSH_PASSPHRASE = sshPassphrase;
+          if (process.platform === "win32") env.NODE_EXE = process.execPath;
+        }
+        await run("git", args, workspace, env);
+      }
+    } finally {
+      if (askPassDirectory) await fs.rm(askPassDirectory, { recursive: true, force: true });
     }
 
     if (!identity.manifest.ssh?.mount_runtime) sshKeyPath = undefined;

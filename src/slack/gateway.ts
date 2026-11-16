@@ -218,7 +218,7 @@ export class SlackGateway {
             await this.interactionCallbacks.submitPermissionReply(pendingPermission, msg.user, reply);
           } catch (error) {
             logger.error({
-              error,
+              err: error,
               instanceId: instance.id,
               permissionId: pendingPermission.permissionId
             }, "Slack agent permission reply failed");

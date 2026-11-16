@@ -62,7 +62,10 @@ export class AgentManager {
     });
     const id = crypto.randomUUID();
     const safeName = `${config.SLACK_CHANNEL_PREFIX}-${displayName.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}-${id.slice(0, 6)}`;
-    const prepared = await this.provisioner.prepare(identity, id);
+    const sshPassphrase = identity.manifest.ssh?.passphrase_secret
+      ? this.environmentSecrets.resolveSecret(identity.manifest.ssh.passphrase_secret)
+      : undefined;
+    const prepared = await this.provisioner.prepare(identity, id, sshPassphrase);
     const channelId = await this.slack.createPrivateChannel(safeName);
     const containerName = `agent-${id.slice(0, 12)}`;
     this.registry.create({

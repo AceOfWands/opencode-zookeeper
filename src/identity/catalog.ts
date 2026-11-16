@@ -29,7 +29,8 @@ const ManifestSchema = z.object({
     key_ref: z.string().min(1),
     mount_path: z.string().optional(),
     read_only: z.boolean().optional(),
-    mount_runtime: z.boolean().optional()
+    mount_runtime: z.boolean().optional(),
+    passphrase_secret: z.string().regex(/^secret:\/\/[0-9a-f-]{36}$/i).optional()
   }).optional(),
   repositories: z.array(RepositorySchema).optional(),
   skills: z.array(z.string()).optional(),

@@ -51,6 +51,7 @@ interface EditableIdentity {
     mount_path?: string;
     read_only?: boolean;
     mount_runtime?: boolean;
+    passphrase_configured: boolean;
   };
   repositories: Array<Omit<Repository, "branch"> & { branch?: string }>;
   skills: Skill[];
@@ -70,6 +71,9 @@ interface IdentityDraft {
   outputFiles: boolean;
   environment: EnvironmentVariable[];
   sshKeyRef: string;
+  sshPassphraseKeyRef: string;
+  sshPassphrase: string;
+  sshPassphraseConfigured: boolean;
   sshMountPath: string;
   sshReadOnly: boolean;
   sshMountRuntime: boolean;
@@ -101,6 +105,7 @@ interface IdentityPayload {
     read_only: boolean;
     mount_runtime: boolean;
   };
+  sshPassphrase: string;
   expectedFingerprint?: string;
 }
 
@@ -121,6 +126,9 @@ function createDraft(identity?: EditableIdentity): IdentityDraft {
     outputFiles: Boolean(identity?.outputs?.files),
     environment: identity?.environment.map(variable => ({ ...variable })) ?? [],
     sshKeyRef: identity?.ssh?.key_ref ?? "",
+    sshPassphraseKeyRef: identity?.ssh?.key_ref ?? "",
+    sshPassphrase: "",
+    sshPassphraseConfigured: Boolean(identity?.ssh?.passphrase_configured),
     sshMountPath: identity?.ssh?.mount_path ?? "",
     sshReadOnly: identity?.ssh?.read_only !== false,
     sshMountRuntime: Boolean(identity?.ssh?.mount_runtime),
@@ -166,6 +174,9 @@ export default function App() {
   const [original, setOriginal] = useState<EditableIdentity | null>(null);
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<IdentityDraft | null>(null);
+  const [sshKeyPassphraseRequired, setSshKeyPassphraseRequired] = useState(false);
+  const [sshKeyCheckError, setSshKeyCheckError] = useState<string | null>(null);
+  const [sshKeyCheckInFlight, setSshKeyCheckInFlight] = useState(false);
   const [notice, setNotice] = useState<{ message: string; kind: "success" | "error" } | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const tokenRef = useRef(sessionStorage.getItem("identityCatalogToken") ?? "");
@@ -298,6 +309,35 @@ export default function App() {
     return () => controller.abort();
   }, [authenticated]);
 
+  const sshKeyRef = draft?.sshKeyRef.trim() ?? "";
+  useEffect(() => {
+    let active = true;
+    setSshKeyPassphraseRequired(false);
+    setSshKeyCheckError(null);
+    if (!authenticated || !sshKeyRef) {
+      setSshKeyCheckInFlight(false);
+      return () => { active = false; };
+    }
+
+    setSshKeyCheckInFlight(true);
+    const timeout = window.setTimeout(() => {
+      void api<{ requiresPassphrase: boolean }>("/api/ssh-keys/inspect", {
+        method: "POST",
+        body: JSON.stringify({ keyRef: sshKeyRef })
+      }).then(result => {
+        if (active) setSshKeyPassphraseRequired(result.requiresPassphrase);
+      }).catch(error => {
+        if (active) setSshKeyCheckError(errorMessage(error));
+      }).finally(() => {
+        if (active) setSshKeyCheckInFlight(false);
+      });
+    }, 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [authenticated, sshKeyRef]);
+
   const visibleIdentities = identities.filter(identity =>
     `${identity.name} ${identity.id} ${identity.description ?? ""}`.toLowerCase().includes(search.toLowerCase())
   );
@@ -388,7 +428,8 @@ export default function App() {
           enabled: draft.autonomyEnabled,
           interval_seconds: Number(draft.autonomyInterval || 900),
           initial_prompt: draft.initialPrompt
-        }
+        },
+        sshPassphrase: draft.sshPassphrase
       };
 
       if (draft.sshKeyRef.trim()) {
@@ -603,7 +644,16 @@ export default function App() {
               <p className="mt-2 text-sm text-slate-400">Choose an identity from the catalog or create a new one.</p>
             </div>
           ) : (
-            <IdentityEditor draft={draft} creating={creating} onChange={setDraft} onSubmit={handleSave} onCancel={handleCancel} />
+            <IdentityEditor
+              draft={draft}
+              creating={creating}
+              sshKeyPassphraseRequired={sshKeyPassphraseRequired}
+              sshKeyCheckError={sshKeyCheckError}
+              sshKeyCheckInFlight={sshKeyCheckInFlight}
+              onChange={setDraft}
+              onSubmit={handleSave}
+              onCancel={handleCancel}
+            />
           )}
         </main>
       </div>
@@ -634,12 +684,24 @@ export default function App() {
 interface IdentityEditorProps {
   draft: IdentityDraft;
   creating: boolean;
+  sshKeyPassphraseRequired: boolean;
+  sshKeyCheckError: string | null;
+  sshKeyCheckInFlight: boolean;
   onChange: (draft: IdentityDraft) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onCancel: () => void;
 }
 
-function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: IdentityEditorProps) {
+function IdentityEditor({
+  draft,
+  creating,
+  sshKeyPassphraseRequired,
+  sshKeyCheckError,
+  sshKeyCheckInFlight,
+  onChange,
+  onSubmit,
+  onCancel
+}: IdentityEditorProps) {
   const setField = <K extends keyof IdentityDraft>(key: K, value: IdentityDraft[K]) => {
     onChange({ ...draft, [key]: value });
   };
@@ -777,11 +839,31 @@ function IdentityEditor({ draft, creating, onChange, onSubmit, onCancel }: Ident
       <section className={sectionClass}>
         <div className="mb-4"><h2 className="font-semibold">SSH key reference</h2><p className="mt-1 text-sm text-slate-400">Only the server-side secret filename is stored. Private key material is never exposed by this UI.</p></div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className="block text-sm">Key reference<input value={draft.sshKeyRef} onChange={event => setField("sshKeyRef", event.currentTarget.value)} className={inputClass} placeholder="git-deploy-key" /></label>
+          <label className="block text-sm">Key reference<input value={draft.sshKeyRef} onChange={event => onChange({ ...draft, sshKeyRef: event.currentTarget.value, sshPassphrase: "" })} className={inputClass} placeholder="git-deploy-key" /></label>
           <label className="block text-sm">Container mount path<input value={draft.sshMountPath} onChange={event => setField("sshMountPath", event.currentTarget.value)} className={inputClass} placeholder="/run/secrets/git-key" /></label>
           <label className="flex items-center gap-2 text-sm text-slate-300"><input type="checkbox" checked={draft.sshReadOnly} onChange={event => setField("sshReadOnly", event.currentTarget.checked)} className="accent-indigo-500" /> Read-only mount</label>
           <label className="flex items-center gap-2 text-sm text-slate-300"><input type="checkbox" checked={draft.sshMountRuntime} onChange={event => setField("sshMountRuntime", event.currentTarget.checked)} className="accent-indigo-500" /> Mount into runtime</label>
         </div>
+        {sshKeyCheckInFlight && <p className="mt-3 text-xs text-slate-400">Checking SSH key protection…</p>}
+        {sshKeyCheckError && <p role="alert" className="mt-3 text-xs text-rose-300">{sshKeyCheckError}</p>}
+        {sshKeyPassphraseRequired && (
+          <label className="mt-4 block max-w-xl text-sm">
+            SSH key passphrase
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={draft.sshPassphrase}
+              onChange={event => setField("sshPassphrase", event.currentTarget.value)}
+              className={inputClass}
+              placeholder={draft.sshPassphraseConfigured && draft.sshPassphraseKeyRef === draft.sshKeyRef.trim()
+                ? "Saved; leave blank to keep it"
+                : "Enter the key passphrase"}
+            />
+            <span className="mt-1 block text-xs text-slate-400">
+              The passphrase is encrypted in the secrets database and used only by the orchestrator when cloning.
+            </span>
+          </label>
+        )}
       </section>
 
       <section className={sectionClass}>

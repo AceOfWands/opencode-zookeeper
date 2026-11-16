@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { config } from "../src/config.js";
@@ -8,9 +8,11 @@ import type { ResolvedIdentity } from "../src/types.js";
 
 let tempRoot: string | undefined;
 const originalInstanceRoot = config.instanceRoot;
+const originalSshSecretsDir = config.sshSecretsDir;
 
 afterEach(async () => {
   config.instanceRoot = originalInstanceRoot;
+  config.sshSecretsDir = originalSshSecretsDir;
   if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
   tempRoot = undefined;
 });
@@ -54,6 +56,35 @@ describe("identity file output provisioning", () => {
     const disabled = await provisioner.prepare(disabledIdentity, "agent-disabled");
     const disabledConfig = JSON.parse(await readFile(path.join(disabled.workspace, "opencode.json"), "utf8"));
     expect(disabledConfig.mcp.servers["zookeeper-slack"]).toBeUndefined();
+  });
+
+  it("never persists an SSH passphrase in an identity snapshot", async () => {
+    tempRoot = await mkdtemp(path.join(os.tmpdir(), "identity-ssh-passphrase-"));
+    config.instanceRoot = tempRoot;
+    config.sshSecretsDir = path.join(tempRoot, "ssh-secrets");
+    await mkdir(config.sshSecretsDir, { recursive: true });
+    await writeFile(path.join(config.sshSecretsDir, "deploy-key"), "private key fixture");
+    const provisioner = new IdentityProvisioner();
+    const identity: ResolvedIdentity = {
+      manifest: {
+        id: "test-identity",
+        name: "Test identity",
+        version: "1.0.0",
+        files: { instructions: "AGENTS.md", opencode: "opencode.json" },
+        ssh: { key_ref: "deploy-key", passphrase_secret: "secret://00000000-0000-4000-8000-000000000000" }
+      },
+      root: tempRoot,
+      instructions: "Test instructions",
+      opencodeConfig: {},
+      repositories: [],
+      skills: [],
+      fingerprint: "test"
+    };
+
+    await provisioner.prepare(identity, "agent-passphrase", "secret passphrase");
+    const snapshot = await readFile(path.join(tempRoot, "agent-passphrase", "identity-snapshot.json"), "utf8");
+    expect(snapshot).toContain("secret://00000000-0000-4000-8000-000000000000");
+    expect(snapshot).not.toContain("secret passphrase");
   });
 });
 

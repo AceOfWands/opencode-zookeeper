@@ -31,6 +31,27 @@ export interface EnvironmentEditorEntry {
 export class IdentityEnvironmentSecrets {
   constructor(private readonly vault?: SecretVault) {}
 
+  storeSecret(value: string): { reference: string; id: string } {
+    if (!this.vault) {
+      throw new Error("Secret storage is unavailable; configure ADMIN_PASSWORD or ADMIN_SECRET_FILE");
+    }
+    const id = crypto.randomUUID();
+    this.vault.set(id, value);
+    return { reference: secretUri(id), id };
+  }
+
+  resolveSecret(reference: string): string {
+    const id = secretIdFromUri(reference);
+    if (!id) throw new Error("Invalid secret reference");
+    if (!this.vault) throw new Error("Secret storage is unavailable");
+    return this.vault.get(id);
+  }
+
+  hasSecret(reference: string): boolean {
+    const id = secretIdFromUri(reference);
+    return Boolean(id && this.vault?.has(id));
+  }
+
   toEditorEntries(environment: Record<string, string>): EnvironmentEditorEntry[] {
     return Object.entries(environment).map(([key, value]) => {
       const secretId = secretIdFromUri(value);
@@ -123,6 +144,14 @@ export class IdentityEnvironmentSecrets {
         else if (value.startsWith("secret://")) throw new Error("Invalid secret reference in identity snapshot");
       }
     };
+    const addSshPassphrase = (ssh: unknown) => {
+      if (!ssh || typeof ssh !== "object" || Array.isArray(ssh) || !("passphrase_secret" in ssh)) return;
+      const reference = ssh.passphrase_secret;
+      if (typeof reference !== "string") throw new Error("Invalid SSH passphrase secret reference");
+      const id = secretIdFromUri(reference);
+      if (!id) throw new Error("Invalid SSH passphrase secret reference");
+      referenced.add(id);
+    };
 
     const identitiesRoot = path.join(catalog.rootPath, "identities");
     let identityEntries: import("node:fs").Dirent[];
@@ -136,6 +165,7 @@ export class IdentityEnvironmentSecrets {
       if (!entry.isDirectory()) continue;
       const identity = await catalog.resolve(entry.name);
       addEnvironment(identity.manifest.environment ?? {});
+      addSshPassphrase(identity.manifest.ssh);
     }
 
     let instanceEntries: import("node:fs").Dirent[];
@@ -157,10 +187,11 @@ export class IdentityEnvironmentSecrets {
       }
       const snapshot: unknown = JSON.parse(raw);
       if (!snapshot || typeof snapshot !== "object" || !("manifest" in snapshot) ||
-        !snapshot.manifest || typeof snapshot.manifest !== "object" || !("environment" in snapshot.manifest)) {
+        !snapshot.manifest || typeof snapshot.manifest !== "object" || Array.isArray(snapshot.manifest)) {
         continue;
       }
-      addEnvironment(snapshot.manifest.environment ?? {});
+      addEnvironment("environment" in snapshot.manifest ? snapshot.manifest.environment ?? {} : {});
+      if ("ssh" in snapshot.manifest) addSshPassphrase(snapshot.manifest.ssh);
     }
 
     this.vault.pruneUnreferenced(referenced);

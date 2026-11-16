@@ -14,7 +14,13 @@ export interface EditableIdentity {
   opencodeConfig: Record<string, unknown>;
   outputs: { text: true; files: boolean };
   environment: EnvironmentEditorEntry[];
-  ssh?: { key_ref: string; mount_path?: string; read_only?: boolean; mount_runtime?: boolean };
+  ssh?: {
+    key_ref: string;
+    mount_path?: string;
+    read_only?: boolean;
+    mount_runtime?: boolean;
+    passphrase_configured: boolean;
+  };
   repositories: Array<{ url: string; branch?: string; destination: string }>;
   skills: Array<{ name: string; content: string }>;
   runtime?: { working_directory?: string };
@@ -44,7 +50,18 @@ export class IdentityCatalogEditor {
       opencodeConfig: resolved.opencodeConfig,
       outputs: resolved.manifest.outputs ?? { text: true, files: false },
       environment: this.environmentSecrets.toEditorEntries(resolved.manifest.environment ?? {}),
-      ...(resolved.manifest.ssh ? { ssh: resolved.manifest.ssh } : {}),
+      ...(resolved.manifest.ssh ? {
+        ssh: {
+          key_ref: resolved.manifest.ssh.key_ref,
+          ...(resolved.manifest.ssh.mount_path ? { mount_path: resolved.manifest.ssh.mount_path } : {}),
+          ...(resolved.manifest.ssh.read_only !== undefined ? { read_only: resolved.manifest.ssh.read_only } : {}),
+          ...(resolved.manifest.ssh.mount_runtime !== undefined ? { mount_runtime: resolved.manifest.ssh.mount_runtime } : {}),
+          passphrase_configured: Boolean(
+            resolved.manifest.ssh.passphrase_secret &&
+            this.environmentSecrets.hasSecret(resolved.manifest.ssh.passphrase_secret)
+          )
+        }
+      } : {}),
       repositories: resolved.repositories,
       skills,
       ...(resolved.manifest.runtime ? { runtime: resolved.manifest.runtime } : {}),

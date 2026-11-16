@@ -45,6 +45,18 @@ describe("identity environment secrets", () => {
     expect(saved.environment).toEqual(first.environment);
   });
 
+  it("stores orchestrator-only secrets as references and resolves them server-side", async () => {
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "identity-secret-"));
+    vault = new SecretVault(path.join(tempRoot, "vault.sqlite"), "a-secure-orchestrator-password");
+    const secrets = new IdentityEnvironmentSecrets(vault);
+    const stored = secrets.storeSecret("ssh key passphrase");
+
+    expect(stored.reference).toMatch(/^secret:\/\/[0-9a-f-]{36}$/);
+    expect(stored.reference).not.toContain("ssh key passphrase");
+    expect(secrets.hasSecret(stored.reference)).toBe(true);
+    expect(secrets.resolveSecret(stored.reference)).toBe("ssh key passphrase");
+  });
+
   it("does not leave a newly encrypted value behind when validation fails", async () => {
     tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "identity-secret-"));
     vault = new SecretVault(path.join(tempRoot, "vault.sqlite"), "a-secure-orchestrator-password");

@@ -33,6 +33,12 @@ the separate SQLite vault and represented in the identity file by a `secret://<i
 reference. Secret values are never returned by the editor API. `ADMIN_PASSWORD` or
 `ADMIN_SECRET_FILE` is required to save or use secret rows.
 
+The SSH key reference is checked by the backend when entered. If the private key is
+encrypted, the editor asks for its passphrase. The passphrase is encrypted in the
+separate SQLite vault and only its `secret://<id>` reference is stored with the
+identity. The orchestrator uses the passphrase for repository cloning; it is not
+passed into the agent container or returned by the editor API.
+
 The optional **User data** field stores a shell script in `identity.yaml` as
 `user_data`. For each new agent instance, the script runs inside its container once
 on first start, after repository cloning and before OpenCode starts. A non-zero exit

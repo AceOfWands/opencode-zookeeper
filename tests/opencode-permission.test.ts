@@ -36,7 +36,7 @@ describe("OpenCode permission requests", () => {
       "http://opencode/session/session%2F1/permissions/per%2F2",
       expect.objectContaining({
         method: "POST",
-        body: JSON.stringify({ reply: "once" })
+        body: JSON.stringify({ response: "once" })
       })
     );
   });
