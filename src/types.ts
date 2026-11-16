@@ -12,7 +12,11 @@ export interface IdentityManifest {
   description?: string;
   version: string;
   files: { instructions: string; opencode: string };
-  outputs?: { text: true; files: boolean };
+  outputs?: {
+    text: true;
+    files: boolean;
+    git?: { update?: boolean; push?: boolean; checkout?: boolean };
+  };
   user_data?: string;
   environment?: IdentityEnvironment;
   ssh?: {

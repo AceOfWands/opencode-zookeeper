@@ -3,7 +3,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { FastifyInstance } from "fastify";
 import { z } from "zod/v3";
 import { logger } from "../logger.js";
-import type { AgentManager } from "../agents/manager.js";
+import type { AgentManager, GitRepositoryAction } from "../agents/manager.js";
 import type { AgentRegistry } from "../agents/registry.js";
 
 const agentIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -20,28 +20,70 @@ export function registerAgentMcpServer(
       return reply.code(401).send({ error: "Unauthorized" });
     }
 
+    const capabilities = await manager.toolCapabilities(token);
     const server = new McpServer({ name: "opencode-zookeeper", version: "0.1.0" });
-    server.registerTool("zookeeper-send-file", {
-      title: "Send file to Slack",
-      description: "Upload a file from this agent's /workspace directory to its own Slack channel.",
-      inputSchema: {
-        path: z.string().min(1).max(1024)
-          .describe("File path relative to /workspace, or an absolute path inside /workspace."),
-        comment: z.string().max(3000).optional()
-          .describe("Optional message to include with the file.")
-      }
-    }, async ({ path, comment }) => {
-      try {
-        await manager.sendSlackFile(token, path, comment);
-        return { content: [{ type: "text", text: `Uploaded ${path} to this agent's Slack channel.` }] };
-      } catch (error) {
-        logger.error({ error, agentId: token, path }, "MCP Slack file upload failed");
-        return {
-          isError: true,
-          content: [{ type: "text", text: error instanceof Error ? error.message : "Slack file upload failed" }]
-        };
-      }
-    });
+    if (capabilities.files) {
+      server.registerTool("zookeeper-send-file", {
+        title: "Send file to Slack",
+        description: "Upload a file from this agent's /workspace directory to its own Slack channel.",
+        inputSchema: {
+          path: z.string().min(1).max(1024)
+            .describe("File path relative to /workspace, or an absolute path inside /workspace."),
+          comment: z.string().max(3000).optional()
+            .describe("Optional message to include with the file.")
+        }
+      }, async ({ path, comment }) => {
+        try {
+          await manager.sendSlackFile(token, path, comment);
+          return { content: [{ type: "text", text: `Uploaded ${path} to this agent's Slack channel.` }] };
+        } catch (error) {
+          logger.error({ error, agentId: token, path }, "MCP Slack file upload failed");
+          return {
+            isError: true,
+            content: [{ type: "text", text: error instanceof Error ? error.message : "Slack file upload failed" }]
+          };
+        }
+      });
+    }
+    const registerGitTool = (
+      action: GitRepositoryAction,
+      title: string,
+      description: string,
+      inputSchema: { repository: z.ZodString; branch?: z.ZodString }
+    ) => {
+      server.registerTool(`zookeeper-git-${action}`, {
+        title,
+        description,
+        inputSchema
+      }, async ({ repository, branch }) => {
+        try {
+          const result = await manager.gitRepositoryAction(token, action, repository, branch);
+          return { content: [{ type: "text", text: result }] };
+        } catch (error) {
+          logger.error({ error, agentId: token, action, repository }, "MCP Git repository operation failed");
+          return {
+            isError: true,
+            content: [{ type: "text", text: error instanceof Error ? error.message : `Git ${action} failed` }]
+          };
+        }
+      });
+    };
+    if (capabilities.git.update) {
+      registerGitTool("update", "Update repository", "Fast-forward-only update of a configured repository from its upstream.", {
+        repository: z.string().min(1).max(512).describe("Exact configured repository destination inside /workspace.")
+      });
+    }
+    if (capabilities.git.push) {
+      registerGitTool("push", "Push repository", "Push the current branch of a configured repository to its upstream.", {
+        repository: z.string().min(1).max(512).describe("Exact configured repository destination inside /workspace.")
+      });
+    }
+    if (capabilities.git.checkout) {
+      registerGitTool("checkout", "Checkout branch", "Switch a configured repository to an existing local branch.", {
+        repository: z.string().min(1).max(512).describe("Exact configured repository destination inside /workspace."),
+        branch: z.string().min(1).max(255).describe("Existing local branch name.")
+      });
+    }
 
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

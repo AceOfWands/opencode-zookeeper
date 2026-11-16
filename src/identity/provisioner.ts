@@ -19,10 +19,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function formatGitSshCommand(keyPath: string, platform: NodeJS.Platform = process.platform): string {
-  const commandPath = platform === "win32" ? keyPath.replace(/\\/g, "/") : keyPath;
-  const quotedPath = `'${commandPath.replace(/'/g, "'\\''")}'`;
-  return `ssh -i ${quotedPath} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes`;
+export function formatGitSshCommand(
+  keyPath: string,
+  platform: NodeJS.Platform = process.platform,
+  knownHostsPath?: string
+): string {
+  const quotePath = (file: string) => {
+    const commandPath = platform === "win32" ? file.replace(/\\/g, "/") : file;
+    return `'${commandPath.replace(/'/g, "'\\''")}'`;
+  };
+  return `ssh -i ${quotePath(keyPath)} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes${
+    knownHostsPath ? ` -o UserKnownHostsFile=${quotePath(knownHostsPath)}` : ""
+  }`;
 }
 
 export class IdentityProvisioner {
@@ -43,6 +51,7 @@ export class IdentityProvisioner {
     // silently inherit later catalog edits when restarted.
     await fs.writeFile(path.join(root, "identity-snapshot.json"), JSON.stringify({
       manifest: identity.manifest,
+      repositories: identity.repositories,
       fingerprint: identity.fingerprint
     }, null, 2), { mode: 0o600 });
 
@@ -55,6 +64,19 @@ export class IdentityProvisioner {
       if (!stat.isFile()) throw new Error("SSH key reference is not a regular file");
     }
 
+    const gitTools = identity.manifest.outputs?.git ?? {};
+    const enabledGitTools = Object.entries(gitTools)
+      .filter(([, enabled]) => enabled)
+      .map(([tool]) => tool);
+    const gitInstructions = enabledGitTools.length > 0 ? [
+      "",
+      "## Git repository tools",
+      "Use the `zookeeper-git-*` tools only for repositories listed below, passing the repository destination exactly as shown.",
+      ...(gitTools.update ? ["- `zookeeper-git-update`: fast-forward-only update from the configured upstream."] : []),
+      ...(gitTools.push ? ["- `zookeeper-git-push`: push the current branch to its configured upstream."] : []),
+      ...(gitTools.checkout ? ["- `zookeeper-git-checkout`: switch to an existing local branch."] : []),
+      ...identity.repositories.map(repository => `- Repository destination: \`${repository.destination}\``)
+    ] : [];
     const interactionInstructions = [
       "",
       "## Asking for user input",
@@ -63,12 +85,13 @@ export class IdentityProvisioner {
         "",
         "## Sending files to Slack",
         "When you need to deliver a generated file, call the `zookeeper-send-file` MCP tool with its path inside /workspace. The file is uploaded to this agent's Slack channel."
-      ] : [])
+      ] : []),
+      ...gitInstructions
     ].join("\n");
     await fs.writeFile(path.join(workspace, "AGENTS.md"),
       `${identity.instructions.trimEnd()}${interactionInstructions}\n`, { mode: 0o644 });
     const projectConfig = structuredClone(identity.opencodeConfig);
-    if (identity.manifest.outputs?.files) {
+    if (identity.manifest.outputs?.files || enabledGitTools.length > 0) {
       const mcp = projectConfig.mcp === undefined ? {} : projectConfig.mcp;
       if (!isRecord(mcp)) throw new Error("OpenCode mcp configuration must be an object");
       const servers = mcp.servers === undefined ? {} : mcp.servers;

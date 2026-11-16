@@ -15,11 +15,19 @@ afterEach(async () => {
 describe("agent MCP server", () => {
   it("authenticates with the agent ID and exposes its Slack file tool", async () => {
     const sendSlackFile = vi.fn().mockResolvedValue(undefined);
+    const gitRepositoryAction = vi.fn().mockResolvedValue("Git checkout completed.");
     const registry = {
       get: vi.fn((id: string) => id === agentId ? { id, status: "running" } : undefined)
     };
     app = Fastify();
-    registerAgentMcpServer(app, { sendSlackFile } as never, registry as never);
+    registerAgentMcpServer(app, {
+      sendSlackFile,
+      gitRepositoryAction,
+      toolCapabilities: vi.fn().mockResolvedValue({
+        files: true,
+        git: { update: true, push: true, checkout: true }
+      })
+    } as never, registry as never);
     const address = await app.listen({ host: "127.0.0.1", port: 0 });
 
     const transport = new StreamableHTTPClientTransport(new URL(`${address}/mcp`), {
@@ -30,6 +38,11 @@ describe("agent MCP server", () => {
       await client.connect(transport);
       const tools = await client.listTools();
       expect(tools.tools.map(tool => tool.name)).toContain("zookeeper-send-file");
+      expect(tools.tools.map(tool => tool.name)).toEqual(expect.arrayContaining([
+        "zookeeper-git-update",
+        "zookeeper-git-push",
+        "zookeeper-git-checkout"
+      ]));
 
       const result = await client.callTool({
         name: "zookeeper-send-file",
@@ -37,6 +50,11 @@ describe("agent MCP server", () => {
       });
       expect(result.isError).not.toBe(true);
       expect(sendSlackFile).toHaveBeenCalledWith(agentId, "reports/result.txt", "Done");
+      await client.callTool({
+        name: "zookeeper-git-checkout",
+        arguments: { repository: "service", branch: "feature/fix" }
+      });
+      expect(gitRepositoryAction).toHaveBeenCalledWith(agentId, "checkout", "service", "feature/fix");
     } finally {
       await client.close();
     }
@@ -54,5 +72,28 @@ describe("agent MCP server", () => {
     });
 
     expect(response.statusCode).toBe(401);
+  });
+
+  it("only exposes Git tools enabled by the identity", async () => {
+    const registry = { get: vi.fn(() => ({ id: agentId })) };
+    app = Fastify();
+    registerAgentMcpServer(app, {
+      toolCapabilities: vi.fn().mockResolvedValue({
+        files: false,
+        git: { update: true, push: false, checkout: false }
+      })
+    } as never, registry as never);
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    const transport = new StreamableHTTPClientTransport(new URL(`${address}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${agentId}` } }
+    });
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    try {
+      await client.connect(transport);
+      const tools = await client.listTools();
+      expect(tools.tools.map(tool => tool.name)).toEqual(["zookeeper-git-update"]);
+    } finally {
+      await client.close();
+    }
   });
 });

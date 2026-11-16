@@ -77,6 +77,50 @@ export class DockerRuntime implements ContainerRuntime {
     return container.id;
   }
 
+  async exec(
+    id: string,
+    command: string,
+    args: string[],
+    workingDirectory: string,
+    env: Record<string, string> = {}
+  ): Promise<{ output: string; exitCode: number }> {
+    const execution = await this.docker.getContainer(id).exec({
+      Cmd: [command, ...args],
+      AttachStdout: true,
+      AttachStderr: true,
+      Tty: true,
+      User: "agent",
+      WorkingDir: workingDirectory,
+      Env: Object.entries(env).map(([key, value]) => `${key}=${value}`)
+    });
+    const stream = await execution.start({ hijack: true, stdin: false });
+    const maxOutputLength = 64 * 1024;
+    let output = "";
+    let truncated = false;
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      stream.on("data", chunk => {
+        const text = Buffer.isBuffer(chunk) ? chunk.toString() : String(chunk);
+        const remaining = maxOutputLength - output.length;
+        if (remaining > 0) output += text.slice(0, remaining);
+        if (text.length > remaining) truncated = true;
+      });
+      stream.once("end", finish);
+      stream.once("close", finish);
+      stream.once("error", reject);
+    });
+    const result = await execution.inspect();
+    return {
+      output: truncated ? `${output}\n[output truncated]` : output,
+      exitCode: result.ExitCode ?? -1
+    };
+  }
+
   private orchestratorContainerId(): Promise<string | undefined> {
     if (!this.orchestratorContainerIdPromise) {
       this.orchestratorContainerIdPromise = this.findOrchestratorContainerId();

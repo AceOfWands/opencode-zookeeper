@@ -17,8 +17,8 @@ afterEach(async () => {
   tempRoot = undefined;
 });
 
-describe("identity file output provisioning", () => {
-  it("adds the authenticated remote MCP server only when file output is enabled", async () => {
+describe("identity tool provisioning", () => {
+  it("adds the authenticated remote MCP server when file or Git tools are enabled", async () => {
     tempRoot = await mkdtemp(path.join(os.tmpdir(), "identity-mcp-"));
     config.instanceRoot = tempRoot;
     const provisioner = new IdentityProvisioner();
@@ -49,9 +49,25 @@ describe("identity file output provisioning", () => {
     });
     expect(enabledConfig.mcp.servers.existing).toEqual({ type: "remote", url: "https://example.test/mcp" });
 
+    const gitEnabledIdentity = {
+      ...baseIdentity,
+      manifest: {
+        ...baseIdentity.manifest,
+        outputs: { text: true as const, files: false, git: { update: true, push: false, checkout: false } }
+      }
+    };
+    const gitEnabled = await provisioner.prepare(gitEnabledIdentity, "agent-git-enabled");
+    const gitConfig = JSON.parse(await readFile(path.join(gitEnabled.workspace, "opencode.json"), "utf8"));
+    expect(gitConfig.mcp.servers["zookeeper-slack"]).toBeDefined();
+    expect(await readFile(path.join(gitEnabled.workspace, "AGENTS.md"), "utf8"))
+      .toContain("zookeeper-git-update");
+
     const disabledIdentity = {
       ...baseIdentity,
-      manifest: { ...baseIdentity.manifest, outputs: { text: true as const, files: false } }
+      manifest: {
+        ...baseIdentity.manifest,
+        outputs: { text: true as const, files: false, git: { update: false, push: false, checkout: false } }
+      }
     };
     const disabled = await provisioner.prepare(disabledIdentity, "agent-disabled");
     const disabledConfig = JSON.parse(await readFile(path.join(disabled.workspace, "opencode.json"), "utf8"));

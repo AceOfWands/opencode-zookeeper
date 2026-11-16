@@ -9,6 +9,13 @@ export interface ContainerStatusUpdate {
 }
 export interface ContainerRuntime {
   create(spec: CreateContainerSpec): Promise<string>;
+  exec(
+    id: string,
+    command: string,
+    args: string[],
+    workingDirectory: string,
+    env?: Record<string, string>
+  ): Promise<{ output: string; exitCode: number }>;
   start(id: string): Promise<void>;
   stop(id: string): Promise<void>;
   remove(id: string): Promise<void>;

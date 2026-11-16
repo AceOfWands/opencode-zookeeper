@@ -9,7 +9,8 @@ const {
   followProgress,
   getNetwork,
   createNetwork,
-  getContainer
+  getContainer,
+  containerExec
 } = vi.hoisted(() => ({
   createContainer: vi.fn(),
   getEvents: vi.fn(),
@@ -18,7 +19,8 @@ const {
   followProgress: vi.fn(),
   getNetwork: vi.fn(),
   createNetwork: vi.fn(),
-  getContainer: vi.fn()
+  getContainer: vi.fn(),
+  containerExec: vi.fn()
 }));
 
 vi.mock("dockerode", () => ({
@@ -45,8 +47,10 @@ describe("DockerRuntime", () => {
     followProgress.mockReset().mockImplementation((_stream, callback) => callback(null, []));
     getNetwork.mockReset().mockReturnValue({ inspect: vi.fn().mockResolvedValue({}), connect: vi.fn() });
     createNetwork.mockReset();
+    containerExec.mockReset();
     getContainer.mockReset().mockReturnValue({
-      inspect: vi.fn().mockRejectedValue(Object.assign(new Error("No such container"), { statusCode: 404 }))
+      inspect: vi.fn().mockRejectedValue(Object.assign(new Error("No such container"), { statusCode: 404 })),
+      exec: containerExec
     });
   });
 
@@ -75,6 +79,31 @@ describe("DockerRuntime", () => {
     expect(createContainer).toHaveBeenCalledWith(expect.objectContaining({
       WorkingDir: "/workspace"
     }));
+  });
+
+  it("executes commands in the agent container as its unprivileged user", async () => {
+    const stream = new PassThrough();
+    containerExec.mockResolvedValue({
+      start: vi.fn().mockImplementation(async () => {
+        queueMicrotask(() => stream.end("Already up to date.\n"));
+        return stream;
+      }),
+      inspect: vi.fn().mockResolvedValue({ ExitCode: 0 })
+    });
+    const runtime = new DockerRuntime();
+
+    await expect(runtime.exec("container-id", "git", ["pull", "--ff-only"], "/workspace/service", {
+      GIT_TERMINAL_PROMPT: "0"
+    })).resolves.toEqual({ output: "Already up to date.\n", exitCode: 0 });
+    expect(containerExec).toHaveBeenCalledWith({
+      Cmd: ["git", "pull", "--ff-only"],
+      AttachStdout: true,
+      AttachStderr: true,
+      Tty: true,
+      User: "agent",
+      WorkingDir: "/workspace/service",
+      Env: ["GIT_TERMINAL_PROMPT=0"]
+    });
   });
 
   it("pulls a missing image before creating its container", async () => {

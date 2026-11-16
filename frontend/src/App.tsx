@@ -44,7 +44,7 @@ interface EditableIdentity {
   instructions: string;
   userData?: string;
   opencodeConfig: Record<string, unknown>;
-  outputs: { text: boolean; files: boolean };
+  outputs: { text: boolean; files: boolean; git: { update: boolean; push: boolean; checkout: boolean } };
   environment: EnvironmentVariable[];
   ssh?: {
     key_ref: string;
@@ -69,6 +69,9 @@ interface IdentityDraft {
   userData: string;
   opencodeConfig: string;
   outputFiles: boolean;
+  gitUpdate: boolean;
+  gitPush: boolean;
+  gitCheckout: boolean;
   environment: EnvironmentVariable[];
   sshKeyRef: string;
   sshPassphraseKeyRef: string;
@@ -93,7 +96,7 @@ interface IdentityPayload {
   instructions: string;
   userData: string;
   opencodeConfig: Record<string, unknown>;
-  outputs: { text: true; files: boolean };
+  outputs: { text: true; files: boolean; git: { update: boolean; push: boolean; checkout: boolean } };
   environment: EnvironmentVariable[];
   repositories: Array<{ url: string; branch?: string; destination: string }>;
   skills: Skill[];
@@ -124,6 +127,9 @@ function createDraft(identity?: EditableIdentity): IdentityDraft {
     userData: identity?.userData ?? "",
     opencodeConfig: JSON.stringify(identity?.opencodeConfig ?? {}, null, 2),
     outputFiles: Boolean(identity?.outputs?.files),
+    gitUpdate: Boolean(identity?.outputs?.git?.update),
+    gitPush: Boolean(identity?.outputs?.git?.push),
+    gitCheckout: Boolean(identity?.outputs?.git?.checkout),
     environment: identity?.environment.map(variable => ({ ...variable })) ?? [],
     sshKeyRef: identity?.ssh?.key_ref ?? "",
     sshPassphraseKeyRef: identity?.ssh?.key_ref ?? "",
@@ -355,7 +361,7 @@ export default function App() {
       instructions: "# Agent instructions\n\nDescribe the role, responsibilities and working principles of this agent.",
       userData: "",
       opencodeConfig: {},
-      outputs: { text: true, files: false },
+      outputs: { text: true, files: false, git: { update: false, push: false, checkout: false } },
       environment: [],
       repositories: [],
       skills: [],
@@ -413,7 +419,15 @@ export default function App() {
         instructions: draft.instructions,
         userData: draft.userData,
         opencodeConfig,
-        outputs: { text: true, files: draft.outputFiles },
+        outputs: {
+          text: true,
+          files: draft.outputFiles,
+          git: {
+            update: draft.gitUpdate,
+            push: draft.gitPush,
+            checkout: draft.gitCheckout
+          }
+        },
         environment,
         repositories: draft.repositories
           .map(repository => ({
@@ -737,7 +751,7 @@ function IdentityEditor({
       </section>
 
       <section className={sectionClass}>
-        <div className="mb-4"><h2 className="font-semibold">Agent outputs</h2><p className="mt-1 text-sm text-slate-400">Choose which output types this agent can send to its Slack channel.</p></div>
+        <div className="mb-4"><h2 className="font-semibold">Agent capabilities</h2><p className="mt-1 text-sm text-slate-400">Choose which tools this agent can use. Git tools are limited to repositories configured below.</p></div>
         <div className="space-y-3">
           <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
             <input type="checkbox" checked disabled className="accent-indigo-500" aria-label="Text output (always enabled)" />
@@ -747,7 +761,20 @@ function IdentityEditor({
             <input type="checkbox" checked={draft.outputFiles} onChange={event => setField("outputFiles", event.currentTarget.checked)} className="accent-indigo-500" />
             <span><span className="block font-medium">Files</span><span className="mt-1 block text-xs text-slate-400">Allow the agent to upload workspace files to its Slack channel.</span></span>
           </label>
+          <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
+            <input type="checkbox" checked={draft.gitUpdate} onChange={event => setField("gitUpdate", event.currentTarget.checked)} className="accent-indigo-500" />
+            <span><span className="block font-medium">Git update</span><span className="mt-1 block text-xs text-slate-400">Pull upstream changes using fast-forward only.</span></span>
+          </label>
+          <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
+            <input type="checkbox" checked={draft.gitPush} onChange={event => setField("gitPush", event.currentTarget.checked)} className="accent-indigo-500" />
+            <span><span className="block font-medium">Git push</span><span className="mt-1 block text-xs text-slate-400">Push the current branch to its configured upstream.</span></span>
+          </label>
+          <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
+            <input type="checkbox" checked={draft.gitCheckout} onChange={event => setField("gitCheckout", event.currentTarget.checked)} className="accent-indigo-500" />
+            <span><span className="block font-medium">Git checkout</span><span className="mt-1 block text-xs text-slate-400">Switch to an existing local branch in a configured repository.</span></span>
+          </label>
         </div>
+        <p className="mt-3 text-xs text-slate-400">Git tools use a temporary isolated helper and the orchestrator's SSH key; credentials are not mounted into this agent. The SSH runtime mount below is only for direct SSH use by the agent.</p>
       </section>
 
       <section className={sectionClass}>
@@ -842,7 +869,7 @@ function IdentityEditor({
           <label className="block text-sm">Key reference<input value={draft.sshKeyRef} onChange={event => onChange({ ...draft, sshKeyRef: event.currentTarget.value, sshPassphrase: "" })} className={inputClass} placeholder="git-deploy-key" /></label>
           <label className="block text-sm">Container mount path<input value={draft.sshMountPath} onChange={event => setField("sshMountPath", event.currentTarget.value)} className={inputClass} placeholder="/run/secrets/git-key" /></label>
           <label className="flex items-center gap-2 text-sm text-slate-300"><input type="checkbox" checked={draft.sshReadOnly} onChange={event => setField("sshReadOnly", event.currentTarget.checked)} className="accent-indigo-500" /> Read-only mount</label>
-          <label className="flex items-center gap-2 text-sm text-slate-300"><input type="checkbox" checked={draft.sshMountRuntime} onChange={event => setField("sshMountRuntime", event.currentTarget.checked)} className="accent-indigo-500" /> Mount into runtime</label>
+          <label className="flex items-center gap-2 text-sm text-slate-300"><input type="checkbox" checked={draft.sshMountRuntime} onChange={event => setField("sshMountRuntime", event.currentTarget.checked)} className="accent-indigo-500" /> Mount into agent runtime</label>
         </div>
         {sshKeyCheckInFlight && <p className="mt-3 text-xs text-slate-400">Checking SSH key protection…</p>}
         {sshKeyCheckError && <p role="alert" className="mt-3 text-xs text-rose-300">{sshKeyCheckError}</p>}

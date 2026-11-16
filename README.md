@@ -96,6 +96,10 @@ runtime:
 outputs:
   text: true
   files: false
+  git:
+    update: false
+    push: false
+    checkout: false
 autonomy:
   enabled: false
   interval_seconds: 900
@@ -108,13 +112,13 @@ environment:
 
 `runtime.working_directory` is the absolute directory inside the agent container from which the OpenCode server is launched. It defaults to `/workspace`.
 
-`outputs.text` is always enabled. Set `outputs.files: true` to add the `zookeeper-send-file` MCP tool to newly provisioned agents. The tool uploads a file from the agent's `/workspace` to its own Slack channel; files are limited to 50 MB. In Docker Compose, agents and the orchestrator share `slack-agent-net`, and the MCP endpoint is available at `http://orchestrator:3000/mcp`. When running the orchestrator on the host with `npm run dev` on Windows/Docker Desktop, use `AGENT_MCP_URL=http://host.docker.internal:3000/mcp`. Set `CONTAINER_NETWORK` if the agents use a different Docker network. The agent ID is used as its bearer token and only resolves to that agent's channel.
+`outputs.text` is always enabled. Set `outputs.files: true` to add the `zookeeper-send-file` MCP tool to newly provisioned agents. The tool uploads a file from the agent's `/workspace` to its own Slack channel; files are limited to 50 MB. The optional `outputs.git` permissions add `zookeeper-git-update`, `zookeeper-git-push`, and `zookeeper-git-checkout` independently. These tools operate only on repositories configured for that identity and require the exact destination; update fetches the configured upstream and fast-forwards without a merge, push sends the current branch to its configured upstream, and checkout switches to an existing local branch. Git operations run in a temporary isolated helper container over the orchestrator's workspace mount, so changes are immediately visible to the agent without exposing SSH credentials to its container. The helper disables Git hooks; update fetches with credentials and performs the local fast-forward separately without them. For SSH-based operations, the helper temporarily mounts the identity key read-only and obtains any key passphrase from the vault for the SSH process. SSH host keys must be present in `SSH_SECRETS_DIR/known_hosts` or in the orchestrator user's `~/.ssh/known_hosts`. In Docker Compose, agents and the orchestrator share `slack-agent-net`, and the MCP endpoint is available at `http://orchestrator:3000/mcp`. When running the orchestrator on the host with `npm run dev` on Windows/Docker Desktop, use `AGENT_MCP_URL=http://host.docker.internal:3000/mcp`. Set `CONTAINER_NETWORK` if the agents use a different Docker network. The agent ID is used as its bearer token and only resolves to that agent's channel.
 
 `environment` is an optional map of variable names to string values. These values are injected into containers created from the identity. The editor's **Secret** checkbox stores a value in the encrypted vault and writes only a `secret://<id>` reference into this map. Existing agent instances keep their identity snapshot; changes apply to new instances. `HOME`, `XDG_CACHE_HOME`, `TINI_SUBREAPER` and `OPENCODE_SERVER_PASSWORD` are reserved by the runtime.
 
 The identity editor also lets you mark variables as secrets. Secret values are stored as AES-256-GCM ciphertext in the separate `SECRETS_DATABASE_PATH` SQLite vault; SQLite metadata such as secret IDs is not itself encrypted. The encryption key is derived with scrypt from the effective orchestrator admin password (`ADMIN_PASSWORD` or `ADMIN_SECRET_FILE`). The identity manifest stores only a `secret://<id>` reference, and the editor never returns stored values. Existing plain values are not migrated automatically: mark them as secrets and save the identity, then delete and recreate existing agents to remove plaintext from their old snapshots. Agent containers still receive resolved values as environment variables, which Docker can expose through container inspection. Changing the admin password without re-encrypting the vault with the old and new passwords makes startup fail; no automatic password-rotation command is provided.
 
-SSH keys are never stored in the identity catalog. `key_ref` resolves to a file under `SSH_SECRETS_DIR` (default `/run/secrets/ssh`). For SSH-style Git URLs, the provisioner uses the key for cloning. If `ssh.mount_runtime: true`, the same key is additionally mounted read-only into the agent container. A read-only mount does not prevent reading or exfiltration: use a dedicated, read-only deploy key and strict egress controls. Configure known_hosts in the orchestrator environment; host key checking is strict.
+SSH keys are never stored in the identity catalog. `key_ref` resolves to a file under `SSH_SECRETS_DIR` (default `/run/secrets/ssh`). For SSH-style Git URLs, the provisioner uses the key for cloning, and the isolated Git helper uses it for enabled update/push operations. `ssh.mount_runtime: true` additionally mounts the key read-only into the agent container for direct agent-side SSH; it is not required by the Git tools. A read-only mount does not prevent reading or exfiltration: use a dedicated deploy key and strict egress controls. Host key checking is strict.
 
 `repositories.yaml` is optional and overrides the manifest's repository list:
 ```yaml

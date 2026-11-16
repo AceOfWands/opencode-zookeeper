@@ -22,8 +22,13 @@ const PayloadSchema = z.object({
   opencodeConfig: z.record(z.string(), z.unknown()),
   outputs: z.object({
     text: z.literal(true),
-    files: z.boolean()
-  }).default({ text: true, files: false }),
+    files: z.boolean(),
+    git: z.object({
+      update: z.boolean(),
+      push: z.boolean(),
+      checkout: z.boolean()
+    }).default({ update: false, push: false, checkout: false })
+  }).default({ text: true, files: false, git: { update: false, push: false, checkout: false } }),
   environment: IdentityEnvironmentSchema.default({}),
   ssh: z.object({
     key_ref: z.string().trim().min(1).max(255),
