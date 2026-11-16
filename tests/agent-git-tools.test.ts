@@ -74,7 +74,11 @@ describe("agent Git tools", () => {
     }));
     expect(exec).toHaveBeenCalledWith("git-helper", "git", [
       "fetch", "--upload-pack=git-upload-pack", "origin", "main"
-    ], "/workspace/service", expect.objectContaining({ GIT_TERMINAL_PROMPT: "0" }));
+    ], "/workspace/service", expect.objectContaining({
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_CONFIG_KEY_9: "safe.directory",
+      GIT_CONFIG_VALUE_9: "/workspace/service"
+    }));
     expect(exec).toHaveBeenCalledWith("git-helper", "git", [
       "merge", "--ff-only", "FETCH_HEAD"
     ], "/workspace/service", expect.objectContaining({ GIT_TERMINAL_PROMPT: "0" }));
@@ -86,6 +90,19 @@ describe("agent Git tools", () => {
 
     await expect(manager.gitRepositoryAction(agentId, "push", "unconfigured"))
       .rejects.toThrow("not configured for this agent");
+
+    exec.mockImplementationOnce(async () => ({
+      output: "fatal: detected dubious ownership in repository at '/workspace/service'",
+      exitCode: 128
+    }));
+    await expect(manager.gitRepositoryAction(agentId, "update", "service"))
+      .rejects.toThrow("detected dubious ownership");
+    expect(exec).toHaveBeenLastCalledWith("git-helper", "git", [
+      "rev-parse", "--show-toplevel"
+    ], "/workspace/service", expect.objectContaining({
+      GIT_CONFIG_KEY_9: "safe.directory",
+      GIT_CONFIG_VALUE_9: "/workspace/service"
+    }));
   });
 
   it("mounts SSH credentials only in the helper and supplies a passphrase only to the SSH operation", async () => {

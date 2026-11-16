@@ -807,7 +807,8 @@ export class AgentManager {
       ["protocol.http.allow", "always"],
       ["protocol.file.allow", "always"],
       ["protocol.ext.allow", "never"],
-      ["core.fsmonitor", "false"]
+      ["core.fsmonitor", "false"],
+      ["safe.directory", containerDirectory]
     ];
     const gitEnvironment = (withSshCredentials: boolean, filterDrivers: string[] = []) => {
       const entries = [...configEntries];
@@ -851,7 +852,10 @@ export class AgentManager {
       );
     const assertGitRoot = async (helperId: string) => {
       const result = await runGit(helperId, ["rev-parse", "--show-toplevel"]);
-      if (result.exitCode !== 0 || result.output.trim() !== containerDirectory) {
+      if (result.exitCode !== 0) {
+        throw new Error(result.output.trim() || `Git repository root lookup failed (exit code ${result.exitCode})`);
+      }
+      if (result.output.trim() !== containerDirectory) {
         throw new Error("Configured destination is not the root of a Git repository");
       }
     };
