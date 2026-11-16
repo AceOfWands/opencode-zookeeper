@@ -101,7 +101,7 @@ export class SlackGateway {
         const truncated = identities.length > 100 ? `${text}\n…and ${identities.length - 100} more.` : text;
         await respond({ response_type: "ephemeral", text: truncated });
       } catch (error) {
-        logger.error({ error, userId: command.user_id }, "Slack identity listing failed");
+        logger.error({ err: error, userId: command.user_id }, "Slack identity listing failed");
         await respond({ response_type: "ephemeral", text: "Could not list identities. Check the orchestrator logs." });
       }
     });
@@ -161,7 +161,7 @@ export class SlackGateway {
         try {
           transcripts = await Promise.all(audioFiles.map(file => this.transcribeSlackAudio(client, file)));
         } catch (error) {
-          logger.error({ error, instanceId: instance.id }, "Slack audio transcription failed");
+          logger.error({ err: error, instanceId: instance.id }, "Slack audio transcription failed");
           await say({ text: "I could not transcribe that audio. Please check the orchestrator logs." });
           return;
         }
@@ -183,14 +183,14 @@ export class SlackGateway {
           try {
             await this.interactionCallbacks.submitAnswer(pending, msg.user, messageText);
           } catch (error) {
-            logger.error({ error, instanceId: instance.id, questionId: pending.questionId }, "Slack agent question reply failed");
+            logger.error({ err: error, instanceId: instance.id, questionId: pending.questionId }, "Slack agent question reply failed");
             await say({ text: "I could not submit that answer. Please check the format and try again.", thread_ts: msg.thread_ts });
             return;
           }
           try {
             await this.postMessage(msg.channel, "Answer sent. The agent is continuing.", msg.thread_ts);
           } catch (error) {
-            logger.error({ error, instanceId: instance.id, questionId: pending.questionId }, "Question answer confirmation failed");
+            logger.error({ err: error, instanceId: instance.id, questionId: pending.questionId }, "Question answer confirmation failed");
             await say({ text: "The answer was accepted, but I could not post the confirmation.", thread_ts: msg.thread_ts });
           }
           return;
@@ -234,7 +234,7 @@ export class SlackGateway {
             await this.postMessage(msg.channel, confirmation, msg.thread_ts);
           } catch (error) {
             logger.error({
-              error,
+              err: error,
               instanceId: instance.id,
               permissionId: pendingPermission.permissionId
             }, "Permission decision confirmation failed");
@@ -246,7 +246,7 @@ export class SlackGateway {
       try {
         await this.onMessage(instance.id, messageText, msg.channel);
       } catch (error) {
-        logger.error({ error, instanceId: instance.id }, "Slack message handling failed");
+        logger.error({ err: error, instanceId: instance.id }, "Slack message handling failed");
         await say({ text: "I could not process that message. Please try again." });
       }
     });
@@ -414,13 +414,13 @@ export class SlackGateway {
   async archiveChannel(channel: string): Promise<void> {
     if (!this.app) return;
     try { await this.app.client.conversations.archive({ channel }); }
-    catch (error) { logger.warn({ error, channel }, "Could not archive Slack channel"); }
+    catch (error) { logger.warn({ err: error, channel }, "Could not archive Slack channel"); }
   }
 
   private async handleChannelArchived(channelId: string): Promise<void> {
     try { await this.onChannelArchived(channelId); }
     catch (error) {
-      logger.error({ error, channelId }, "Could not stop agent for archived Slack channel");
+      logger.error({ err: error, channelId }, "Could not stop agent for archived Slack channel");
       throw error;
     }
   }
@@ -428,7 +428,7 @@ export class SlackGateway {
   private async handleChannelDeleted(channelId: string): Promise<void> {
     try { await this.onChannelDeleted(channelId); }
     catch (error) {
-      logger.error({ error, channelId }, "Could not destroy agent for deleted Slack channel");
+      logger.error({ err: error, channelId }, "Could not destroy agent for deleted Slack channel");
       throw error;
     }
   }

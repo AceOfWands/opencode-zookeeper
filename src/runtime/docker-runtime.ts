@@ -268,18 +268,18 @@ export class DockerRuntime implements ContainerRuntime {
               try {
                 update = containerStatusUpdate(line);
               } catch (error) {
-                logger.warn({ error }, "Could not parse Docker container event");
+                logger.warn({ err: error }, "Could not parse Docker container event");
                 continue;
               }
               if (!update) continue;
               try {
                 onStatus(update);
               } catch (error) {
-                logger.error({ error, containerId: update.containerId }, "Could not save Docker container status");
+                logger.error({ err: error, containerId: update.containerId }, "Could not save Docker container status");
               }
             }
           } catch (error) {
-            if (!stopped) logger.warn({ error }, "Docker container event stream failed");
+            if (!stopped) logger.warn({ err: error }, "Docker container event stream failed");
           } finally {
             lines.close();
             if (stream === nextStream) stream = undefined;
@@ -291,11 +291,11 @@ export class DockerRuntime implements ContainerRuntime {
         })();
         if (onConnected) {
           try { await onConnected(); }
-          catch (error) { logger.warn({ error }, "Could not reconcile container states after connecting to Docker events"); }
+          catch (error) { logger.warn({ err: error }, "Could not reconcile container states after connecting to Docker events"); }
         }
       } catch (error) {
         if (!stopped) {
-          logger.warn({ error, retryDelay }, "Could not connect to Docker container event stream");
+          logger.warn({ err: error, retryDelay }, "Could not connect to Docker container event stream");
           scheduleReconnect();
         }
       }

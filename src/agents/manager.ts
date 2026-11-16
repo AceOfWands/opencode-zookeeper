@@ -158,7 +158,7 @@ export class AgentManager {
     this.eventWatchers.set(id, controller);
     void this.watchOpenCodeEvents(id, sessionId, client, controller.signal).catch(error => {
       if (!controller.signal.aborted) {
-        logger.error({ error, instanceId: id }, "OpenCode event watcher stopped unexpectedly");
+        logger.error({ err: error, instanceId: id }, "OpenCode event watcher stopped unexpectedly");
       }
       if (this.eventWatchers.get(id) === controller) this.eventWatchers.delete(id);
     });
@@ -187,7 +187,7 @@ export class AgentManager {
         if (!signal.aborted) logger.warn({ instanceId: id }, "OpenCode event stream ended; reconnecting");
       } catch (error) {
         if (signal.aborted) return;
-        logger.warn({ error, instanceId: id }, "OpenCode event stream failed; reconnecting");
+        logger.warn({ err: error, instanceId: id }, "OpenCode event stream failed; reconnecting");
       }
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
@@ -942,7 +942,7 @@ export class AgentManager {
       if (instance.status === "running" || instance.status === "starting" || instance.status === "provisioning") {
         try { await this.restart(instance.id); }
         catch (error) {
-          logger.error({ error, instanceId: instance.id }, "Agent recovery failed");
+          logger.error({ err: error, instanceId: instance.id }, "Agent recovery failed");
           this.registry.update(instance.id, { status: "error" });
         }
       }
@@ -968,7 +968,7 @@ export class AgentManager {
             logger.info({ instanceId: instance.id, containerId: instance.containerId }, "Marked missing agent container as stopped");
           }
         } else {
-          logger.warn({ error, instanceId: instance.id, containerId: instance.containerId }, "Could not inspect agent container status");
+          logger.warn({ err: error, instanceId: instance.id, containerId: instance.containerId }, "Could not inspect agent container status");
         }
       }
     }

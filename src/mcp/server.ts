@@ -37,7 +37,7 @@ export function registerAgentMcpServer(
           await manager.sendSlackFile(token, path, comment);
           return { content: [{ type: "text", text: `Uploaded ${path} to this agent's Slack channel.` }] };
         } catch (error) {
-          logger.error({ error, agentId: token, path }, "MCP Slack file upload failed");
+          logger.error({ err: error, agentId: token, path }, "MCP Slack file upload failed");
           return {
             isError: true,
             content: [{ type: "text", text: error instanceof Error ? error.message : "Slack file upload failed" }]
@@ -60,7 +60,7 @@ export function registerAgentMcpServer(
           const result = await manager.gitRepositoryAction(token, action, repository, branch);
           return { content: [{ type: "text", text: result }] };
         } catch (error) {
-          logger.error({ error, agentId: token, action, repository }, "MCP Git repository operation failed");
+          logger.error({ err: error, agentId: token, action, repository }, "MCP Git repository operation failed");
           return {
             isError: true,
             content: [{ type: "text", text: error instanceof Error ? error.message : `Git ${action} failed` }]
@@ -94,7 +94,7 @@ export function registerAgentMcpServer(
       reply.hijack();
       await transport.handleRequest(request.raw, reply.raw, request.body);
     } catch (error) {
-      logger.error({ error, agentId: token }, "MCP request failed");
+      logger.error({ err: error, agentId: token }, "MCP request failed");
       if (!reply.raw.headersSent) {
         reply.raw.writeHead(500, { "content-type": "application/json" });
         reply.raw.end(JSON.stringify({ error: "MCP request failed" }));

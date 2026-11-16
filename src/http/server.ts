@@ -88,7 +88,7 @@ export function buildHttpServer(
       await write(payload);
     } catch (error) {
       try { environmentSecrets.rollback(createdSecretIds); }
-      catch (cleanupError) { logger.error({ error: cleanupError }, "Could not roll back new identity secrets"); }
+      catch (cleanupError) { logger.error({ err: cleanupError }, "Could not roll back new identity secrets"); }
       throw error;
     }
   };

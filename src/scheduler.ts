@@ -81,7 +81,7 @@ export class AgentScheduler {
           }
         }
       } catch (error) {
-        logger.warn({ error, instanceId: instance.id }, "Autonomy tick failed");
+        logger.warn({ err: error, instanceId: instance.id }, "Autonomy tick failed");
       } finally {
         this.busy.delete(instance.id);
       }

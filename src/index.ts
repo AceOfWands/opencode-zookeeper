@@ -22,7 +22,7 @@ const environmentSecrets = new IdentityEnvironmentSecrets(secretVault);
 try {
   await environmentSecrets.prune(catalog);
 } catch (error) {
-  logger.warn({ error }, "Could not prune unused identity secrets during startup");
+  logger.warn({ err: error }, "Could not prune unused identity secrets during startup");
 }
 const registry = new AgentRegistry();
 const runtime = new DockerRuntime();
