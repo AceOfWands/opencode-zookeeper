@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { app, appConstructor, eventHandlers, messageHandlers } = vi.hoisted(() => {
-  const handlers = new Map<string, (payload: { event: { channel: string } }) => Promise<void>>();
+  const handlers = new Map<string, (payload: {
+    event: {
+      channel: string;
+      user?: string;
+      reaction?: string;
+      item?: { type?: string; channel?: string; ts?: string };
+    };
+  }) => Promise<void>>();
   const messages = new Map<string, (payload: unknown) => Promise<void>>();
   const mockedApp = {
     command: vi.fn(),
@@ -227,6 +234,88 @@ describe("SlackGateway channel lifecycle", () => {
     }));
   });
 
+  it("allows a pending permission request when the owner adds a check mark reaction", async () => {
+    const pending = {
+      agentId: "agent-1",
+      permissionId: "per-reaction",
+      sessionId: "session-1",
+      channelId: "C-agent",
+      threadTs: "permission-ts",
+      permission: "bash",
+      patterns: ["npm test"],
+      always: [],
+      metadata: {},
+      status: "pending" as const
+    };
+    const submitPermissionReply = vi.fn().mockResolvedValue(undefined);
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "running" })
+    };
+    const getPendingPermissionByThread = vi.fn().mockReturnValue(pending);
+    new SlackGateway(registry as never, {} as never, vi.fn(), vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread,
+      submitPermissionReply
+    });
+
+    await eventHandlers.get("reaction_added")!({
+      event: {
+        reaction: "white_check_mark",
+        user: "owner",
+        item: { type: "message", channel: "C-agent", ts: "permission-ts" }
+      }
+    });
+
+    expect(getPendingPermissionByThread).toHaveBeenCalledWith("C-agent", "permission-ts");
+    expect(submitPermissionReply).toHaveBeenCalledWith(pending, "owner", "once");
+    expect(app.client.chat.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      channel: "C-agent",
+      thread_ts: "permission-ts",
+      text: "Permission granted for this request only."
+    }));
+  });
+
+  it("does not allow another Slack user to decide a permission with a check mark reaction", async () => {
+    const pending = {
+      agentId: "agent-1",
+      permissionId: "per-reaction-owner",
+      sessionId: "session-1",
+      channelId: "C-agent",
+      threadTs: "permission-ts",
+      permission: "edit",
+      patterns: ["src/app.ts"],
+      always: [],
+      metadata: {},
+      status: "pending" as const
+    };
+    const submitPermissionReply = vi.fn().mockResolvedValue(undefined);
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "running" })
+    };
+    new SlackGateway(registry as never, {} as never, vi.fn(), vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread: vi.fn().mockReturnValue(pending),
+      submitPermissionReply
+    });
+
+    await eventHandlers.get("reaction_added")!({
+      event: {
+        reaction: "white_check_mark",
+        user: "U-other",
+        item: { type: "message", channel: "C-agent", ts: "permission-ts" }
+      }
+    });
+
+    expect(submitPermissionReply).not.toHaveBeenCalled();
+    expect(app.client.chat.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      channel: "C-agent",
+      thread_ts: "permission-ts",
+      text: "Only the configured Slack owner can answer this permission request."
+    }));
+  });
+
   it("does not grant a persistent permission when OpenCode provided no persistent scope", async () => {
     const pending = {
       agentId: "agent-1",
@@ -284,7 +373,7 @@ describe("SlackGateway channel lifecycle", () => {
     expect(app.client.chat.postMessage).toHaveBeenNthCalledWith(1, expect.objectContaining({
       channel: "C-agent",
       mrkdwn: false,
-      text: expect.stringContaining("always allow")
+      text: expect.stringContaining("✅")
     }));
     expect(app.client.chat.postMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({
       channel: "C-agent",

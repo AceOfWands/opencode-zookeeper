@@ -40,6 +40,7 @@
         "files:write",
         "files:read",
         "users:read",
+        "reactions:read",
         "app_mentions:read"
       ]
     }
@@ -49,6 +50,7 @@
       "bot_events": [
         "message.channels",
         "message.groups",
+        "reaction_added",
         "channel_archive",
         "channel_deleted",
         "group_deleted"
