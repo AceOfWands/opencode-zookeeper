@@ -68,6 +68,30 @@ async function readJson(file: string): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>;
 }
 
+async function fingerprintSkillDirectory(source: string): Promise<Array<{ path: string; content: string }>> {
+  const files: Array<{ path: string; content: string }> = [];
+
+  async function visit(directory: string): Promise<void> {
+    const entries = await fs.readdir(directory, { withFileTypes: true });
+    entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    for (const entry of entries) {
+      const absolute = path.join(directory, entry.name);
+      const relative = path.relative(source, absolute).split(path.sep).join("/");
+      if (entry.isDirectory()) {
+        files.push({ path: `${relative}/`, content: "directory:" });
+        await visit(absolute);
+      } else if (entry.isFile()) {
+        files.push({ path: relative, content: `file:${(await fs.readFile(absolute)).toString("base64")}` });
+      } else if (entry.isSymbolicLink()) {
+        files.push({ path: relative, content: `symlink:${await fs.readlink(absolute)}` });
+      }
+    }
+  }
+
+  await visit(source);
+  return files;
+}
+
 export class IdentityCatalog {
   constructor(private readonly root = config.identityCatalogPath) {}
 
@@ -117,12 +141,14 @@ export class IdentityCatalog {
     }
 
     const skills: Array<{ name: string; source: string }> = [];
+    const skillFingerprints: Array<{ name: string; files: Array<{ path: string; content: string }> }> = [];
     for (const skillName of manifest.skills ?? []) {
       if (!/^[a-z0-9][a-z0-9-]*$/.test(skillName)) throw new Error(`Invalid skill name: ${skillName}`);
       const source = safeChild(root, path.join("skills", skillName));
       const skillFile = path.join(source, "SKILL.md");
       await fs.access(skillFile);
       skills.push({ name: skillName, source });
+      skillFingerprints.push({ name: skillName, files: await fingerprintSkillDirectory(source) });
     }
 
     for (const repo of repositories) {
@@ -132,7 +158,7 @@ export class IdentityCatalog {
     }
 
     const fingerprint = crypto.createHash("sha256")
-      .update(JSON.stringify({ manifest, instructions, opencodeConfig, repositories, skills: skills.map(s => s.name) }))
+      .update(JSON.stringify({ manifest, instructions, opencodeConfig, repositories, skills: skillFingerprints }))
       .digest("hex");
 
     return { manifest, root, instructions, opencodeConfig, repositories, skills, fingerprint };
