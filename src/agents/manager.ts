@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import os from "node:os";
@@ -607,18 +608,52 @@ export class AgentManager {
     if (!relativeFilePath || relativeFilePath === ".." || relativeFilePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativeFilePath)) {
       throw new Error("File path must resolve inside /workspace");
     }
-    const stat = await fs.stat(realFilePath);
-    if (!stat.isFile()) throw new Error("Only regular files can be sent to Slack");
-    if (stat.size > MAX_SLACK_FILE_SIZE) throw new Error("Slack file exceeds the 50 MB limit");
-    const content = await fs.readFile(realFilePath);
-    if (content.byteLength > MAX_SLACK_FILE_SIZE) throw new Error("Slack file exceeds the 50 MB limit");
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+    try {
+      handle = await fs.open(realFilePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      const stat = await handle.stat();
+      if (!stat.isFile()) throw new Error("Only regular files can be sent to Slack");
+      if (stat.size > MAX_SLACK_FILE_SIZE) throw new Error("Slack file exceeds the 50 MB limit");
 
-    await this.slack.uploadFile(
-      instance.slackChannelId,
-      path.basename(realFilePath).replace(/[\r\n]/g, "_"),
-      content,
-      comment
-    );
+      let openedInsideWorkspace = false;
+      try {
+        const openedRealPath = await fs.realpath(`/proc/self/fd/${handle.fd}`);
+        const relativeOpenedPath = path.relative(workspace, openedRealPath);
+        openedInsideWorkspace = relativeOpenedPath !== "" &&
+          relativeOpenedPath !== ".." &&
+          !relativeOpenedPath.startsWith(`..${path.sep}`) &&
+          !path.isAbsolute(relativeOpenedPath);
+      } catch {
+        // Platforms without /proc/self/fd: verify the pathname and opened inode agree.
+        const [currentRealPath, currentStat] = await Promise.all([
+          fs.realpath(realFilePath),
+          fs.lstat(realFilePath)
+        ]);
+        const relativeCurrentPath = path.relative(workspace, currentRealPath);
+        const currentInsideWorkspace = relativeCurrentPath !== "" &&
+          relativeCurrentPath !== ".." &&
+          !relativeCurrentPath.startsWith(`..${path.sep}`) &&
+          !path.isAbsolute(relativeCurrentPath);
+        openedInsideWorkspace = currentInsideWorkspace &&
+          currentStat.dev === stat.dev &&
+          currentStat.ino === stat.ino;
+      }
+      if (!openedInsideWorkspace) {
+        throw new Error("File path must resolve inside /workspace");
+      }
+
+      const content = await handle.readFile();
+      if (content.byteLength > MAX_SLACK_FILE_SIZE) throw new Error("Slack file exceeds the 50 MB limit");
+
+      await this.slack.uploadFile(
+        instance.slackChannelId,
+        path.basename(realFilePath).replace(/[\r\n]/g, "_"),
+        content,
+        comment
+      );
+    } finally {
+      await handle?.close();
+    }
   }
 
   private async readGitKnownHosts(): Promise<Buffer> {

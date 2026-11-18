@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { config } from "../src/config.js";
@@ -45,5 +45,35 @@ describe("agent Slack file output", () => {
     await expect(manager.sendSlackFile(agentId, "../identity-snapshot.json")).rejects.toThrow("inside /workspace");
     expect(uploadFile).toHaveBeenCalledTimes(1);
     expect(await readFile(path.join(workspace, "report.txt"), "utf8")).toBe("hello");
+  });
+
+  it("rejects symbolic links as Slack file output", async () => {
+    tempRoot = await mkdtemp(path.join(os.tmpdir(), "agent-file-output-link-"));
+    config.instanceRoot = tempRoot;
+    const agentId = "550e8400-e29b-41d4-a716-446655440001";
+    const agentRoot = path.join(tempRoot, agentId);
+    const workspace = path.join(agentRoot, "workspace");
+    await mkdir(workspace, { recursive: true });
+    await writeFile(path.join(agentRoot, "identity-snapshot.json"), JSON.stringify({
+      manifest: { outputs: { text: true, files: true } }
+    }));
+    await writeFile(path.join(tempRoot, "outside.txt"), "secret");
+    await symlink(path.join(tempRoot, "outside.txt"), path.join(workspace, "report.txt"));
+
+    const uploadFile = vi.fn().mockResolvedValue(undefined);
+    const registry = {
+      get: vi.fn().mockReturnValue({ id: agentId, status: "running", slackChannelId: "C-agent" })
+    };
+    const manager = new AgentManager(
+      {} as never,
+      {} as never,
+      {} as never,
+      registry as never,
+      { uploadFile } as never,
+      {} as never
+    );
+
+    await expect(manager.sendSlackFile(agentId, "/workspace/report.txt")).rejects.toThrow();
+    expect(uploadFile).not.toHaveBeenCalled();
   });
 });
