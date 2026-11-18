@@ -448,8 +448,14 @@ export class SlackGateway {
     const created = await this.app.client.conversations.create({ name, is_private: true });
     const channelId = created.channel?.id;
     if (!channelId) throw new Error("Slack did not return a channel id");
-    // The app/bot that created the channel is already a member. Invite only the human owner.
-    await this.app.client.conversations.invite({ channel: channelId, users: config.SLACK_OWNER_USER_ID! });
+    try {
+      // The app/bot that created the channel is already a member. Invite only the human owner.
+      await this.app.client.conversations.invite({ channel: channelId, users: config.SLACK_OWNER_USER_ID! });
+    } catch (error) {
+      try { await this.app.client.conversations.archive({ channel: channelId }); }
+      catch (archiveError) { logger.warn({ err: archiveError, channel: channelId }, "Could not archive Slack channel after invitation failed"); }
+      throw error;
+    }
     return channelId;
   }
 

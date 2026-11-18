@@ -84,27 +84,54 @@ export class AgentManager {
     const sshPassphrase = identity.manifest.ssh?.passphrase_secret
       ? this.environmentSecrets.resolveSecret(identity.manifest.ssh.passphrase_secret)
       : undefined;
-    const prepared = await this.provisioner.prepare(identity, id, sshPassphrase);
-    const channelId = await this.slack.createPrivateChannel(safeName);
-    const containerName = `agent-${id.slice(0, 12)}`;
-    this.registry.create({
-      id, identityId, identityVersion: identity.manifest.version, displayName, containerName,
-      workspacePath: prepared.workspace, statePath: prepared.state, channelId
-    });
+    let prepared: { root: string; workspace: string; state: string; sshKeyPath?: string } | undefined;
+    let channelId: string | undefined;
+    let containerId: string | undefined;
+    let registered = false;
     try {
-      await this.startPrepared(id, identity, prepared, containerName);
+      prepared = await this.provisioner.prepare(identity, id, sshPassphrase);
+      channelId = await this.slack.createPrivateChannel(safeName);
+      const containerName = `agent-${id.slice(0, 12)}`;
+      this.registry.create({
+        id, identityId, identityVersion: identity.manifest.version, displayName, containerName,
+        workspacePath: prepared.workspace, statePath: prepared.state, channelId
+      });
+      registered = true;
+      await this.startPrepared(id, identity, prepared, containerName, value => { containerId = value; });
       const instance = this.registry.get(id)!;
       if (channelId) await this.slack.postMessage(channelId,
         `Hello, I'm *${displayName}*. My identity is \`${identityId}@${identity.manifest.version}\`. How can I help?`);
       return instance;
     } catch (error) {
-      this.registry.update(id, { status: "error" });
+      if (registered) {
+        try { this.registry.update(id, { status: "error" }); }
+        catch (updateError) { logger.warn({ err: updateError, instanceId: id }, "Could not mark failed agent creation as error"); }
+      }
+      await this.rollbackCreate(id, channelId, containerId);
       throw error;
     }
   }
 
+  private async rollbackCreate(id: string, channelId?: string, containerId?: string): Promise<void> {
+    this.stopOpenCodeEventWatcher(id);
+    if (containerId) {
+      try { await this.runtime.remove(containerId); }
+      catch (error) { logger.warn({ err: error, instanceId: id, containerId }, "Could not remove container after failed agent creation"); }
+    }
+    if (channelId) {
+      try { await this.slack.archiveChannel(channelId); }
+      catch (error) { logger.warn({ err: error, instanceId: id, channelId }, "Could not archive Slack channel after failed agent creation"); }
+    }
+    try { await fs.rm(path.join(config.instanceRoot, id), { recursive: true, force: true }); }
+    catch (error) { logger.warn({ err: error, instanceId: id }, "Could not remove workspace after failed agent creation"); }
+    try { this.registry.remove(id); }
+    catch (error) { logger.warn({ err: error, instanceId: id }, "Could not remove registry record after failed agent creation"); }
+  }
+
   private async startPrepared(id: string, identity: ResolvedIdentity,
-    prepared: { root: string; workspace: string; state: string; sshKeyPath?: string }, containerName: string): Promise<void> {
+    prepared: { root: string; workspace: string; state: string; sshKeyPath?: string },
+    containerName: string,
+    onContainerCreated?: (containerId: string) => void): Promise<void> {
     const mounts: BindMount[] = [
       { source: toHostPath(prepared.workspace, config.instanceRoot, config.hostInstanceRoot), target: "/workspace" },
       { source: toHostPath(prepared.state, config.instanceRoot, config.hostInstanceRoot), target: `${AGENT_HOME}/.local/share/opencode` }
@@ -135,6 +162,7 @@ export class AgentManager {
       workingDirectory: identity.manifest.runtime?.working_directory ?? "/workspace",
       command: ["sh", "-lc", `${userDataSetup}exec opencode serve --hostname 0.0.0.0 --port ${config.OPENCODE_PORT}`]
     });
+    onContainerCreated?.(containerId);
     this.registry.update(id, { containerId, status: "starting" });
     await this.runtime.start(containerId);
     // Container IP is resolved on the host-side Docker network by inspection below.
