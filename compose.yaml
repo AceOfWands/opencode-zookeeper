@@ -27,7 +27,7 @@ services:
       - "127.0.0.1:3000:3000"
     volumes:
       - ./data:/app/data
-      - ./identity-catalog:/app/identity-catalog:ro
+      - ./identity-catalog:/app/identity-catalog:rw
       - ${HOST_INSTANCE_ROOT:-./instances}:/app/instances
       - ${HOST_SSH_SECRETS_DIR:-./secrets/ssh}:/run/secrets/ssh:ro
       - ${HOST_ADMIN_SECRETS_DIR:-./secrets/admin}:/run/admin-secrets:ro
