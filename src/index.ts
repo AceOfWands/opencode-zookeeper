@@ -54,7 +54,7 @@ const stopWatchingContainerEvents = runtime.watchEvents(update => {
     logger.info({ containerId: update.containerId, status: update.status }, "Updated agent status from Docker event");
   }
 }, () => manager.reconcileContainerStatuses());
-const scheduler = new AgentScheduler(manager, registry, catalog, slack);
+const scheduler = new AgentScheduler(manager, registry, slack);
 scheduler.start();
 
 async function shutdown(signal: string) {

@@ -6,8 +6,8 @@ import type { SlackGateway } from "./slack/gateway.js";
 import { OpenCodeClient } from "./opencode/client.js";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { IdentityCatalog } from "./identity/catalog.js";
 import { updateInstanceState, type InstanceState } from "./instance-state.js";
+import type { IdentityManifest } from "./types.js";
 
 export class AgentScheduler {
   private timer?: NodeJS.Timeout;
@@ -15,7 +15,6 @@ export class AgentScheduler {
   constructor(
     private readonly manager: Pick<AgentManager, "isProcessingInteraction" | "stopForIdle" | "ensureRunning">,
     private readonly registry: Pick<AgentRegistry, "list" | "get" | "getOpenCodePassword">,
-    private readonly catalog: Pick<IdentityCatalog, "resolve">,
     private readonly slack: Pick<SlackGateway, "postMessage">
   ) {}
 
@@ -39,9 +38,17 @@ export class AgentScheduler {
         const state = JSON.parse(await fs.readFile(statePath, "utf8")) as {
           sessionId?: string; lastAutonomyAt?: number; lastInteractionAt?: number;
         };
-        let autonomy: Awaited<ReturnType<IdentityCatalog["resolve"]>>["manifest"]["autonomy"];
+        let autonomy: IdentityManifest["autonomy"];
         if (config.autonomyEnabled) {
-          autonomy = (await this.catalog.resolve(instance.identityId)).manifest.autonomy;
+          try {
+            const snapshot = JSON.parse(await fs.readFile(
+              path.join(config.instanceRoot, instance.id, "identity-snapshot.json"),
+              "utf8"
+            )) as { manifest?: { autonomy?: typeof autonomy } };
+            autonomy = snapshot.manifest?.autonomy;
+          } catch (error) {
+            logger.warn({ err: error, instanceId: instance.id }, "Could not read agent identity snapshot for autonomy");
+          }
         }
         const autonomyDue = Boolean(autonomy?.enabled && state.sessionId
           && Date.now() - (state.lastAutonomyAt ?? 0) >= (autonomy.interval_seconds ?? 900) * 1000);

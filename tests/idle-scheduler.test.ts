@@ -2,10 +2,9 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentInstance, ResolvedIdentity } from "../src/types.js";
+import type { AgentInstance } from "../src/types.js";
 import type { AgentManager } from "../src/agents/manager.js";
 import type { AgentRegistry } from "../src/agents/registry.js";
-import type { IdentityCatalog } from "../src/identity/catalog.js";
 import type { SlackGateway } from "../src/slack/gateway.js";
 import { updateInstanceState, type InstanceState } from "../src/instance-state.js";
 
@@ -49,6 +48,16 @@ async function setup(status: string, lastInteractionAt: number, lastAutonomyAt =
     lastInteractionAt,
     lastAutonomyAt
   }));
+  await writeFile(path.join(root, instanceId, "identity-snapshot.json"), JSON.stringify({
+    manifest: {
+      id: "test-identity",
+      name: "Test Identity",
+      version: "1.0.0",
+      autonomy: { enabled: true, interval_seconds: 1 }
+    },
+    repositories: [],
+    fingerprint: "fingerprint"
+  }));
   const instance: AgentInstance = {
     id: instanceId,
     identityId: "test-identity",
@@ -73,28 +82,11 @@ async function setup(status: string, lastInteractionAt: number, lastAutonomyAt =
     get: id => id === instanceId ? instance : undefined,
     getOpenCodePassword: () => "test-password"
   };
-  const identity: ResolvedIdentity = {
-    manifest: {
-      id: "test-identity",
-      name: "Test Identity",
-      version: "1.0.0",
-      files: { instructions: "AGENTS.md", opencode: "opencode.json" },
-      autonomy: { enabled: true, interval_seconds: 1 }
-    },
-    root,
-    instructions: "",
-    opencodeConfig: {},
-    repositories: [],
-    skills: [],
-    fingerprint: "fingerprint"
-  };
-  const catalog: Pick<IdentityCatalog, "resolve"> = {
-    resolve: async () => identity
-  };
   const slack: Pick<SlackGateway, "postMessage"> = { postMessage: vi.fn(async () => {}) };
-  const scheduler = new AgentScheduler(manager, registry, catalog, slack);
+  const scheduler = new AgentScheduler(manager, registry, slack);
   schedulers.push(scheduler);
-  return { manager, instance, scheduler, statePath: path.join(root, instanceId, "instance-state.json") };
+  return { manager, instance, scheduler, statePath: path.join(root, instanceId, "instance-state.json"),
+    snapshotPath: path.join(root, instanceId, "identity-snapshot.json") };
 }
 
 describe("AgentScheduler idle handling", () => {
@@ -144,5 +136,19 @@ describe("AgentScheduler idle handling", () => {
       expect(state.lastAutonomyAt).toBeGreaterThan(0);
       expect(state.lastInteractionAt).toBeGreaterThan(0);
     });
+  });
+
+  it("uses the identity snapshot for inactivity even when catalog-backed identity data is unavailable", async () => {
+    configMock.autonomyEnabled = true;
+    configMock.AGENT_IDLE_TIMEOUT_SECONDS = 1;
+    const { manager, scheduler, snapshotPath, instance } = await setup("running", Date.now() - 2_000);
+    await writeFile(snapshotPath, JSON.stringify({
+      manifest: { autonomy: { enabled: false } },
+      fingerprint: "fingerprint"
+    }));
+
+    scheduler.start();
+
+    await vi.waitFor(() => expect(manager.stopForIdle).toHaveBeenCalledWith(instance.id));
   });
 });
