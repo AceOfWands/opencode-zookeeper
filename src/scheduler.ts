@@ -7,6 +7,7 @@ import { OpenCodeClient } from "./opencode/client.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { IdentityCatalog } from "./identity/catalog.js";
+import { updateInstanceState, type InstanceState } from "./instance-state.js";
 
 export class AgentScheduler {
   private timer?: NodeJS.Timeout;
@@ -51,18 +52,22 @@ export class AgentScheduler {
             if (instance.status === "idle") await this.manager.ensureRunning(instance.id);
             const active = this.registry.get(instance.id);
             if (!active?.opencodeUrl || active.status !== "running") continue;
-            const currentState = JSON.parse(await fs.readFile(statePath, "utf8")) as {
-              sessionId?: string; lastAutonomyAt?: number; lastInteractionAt?: number;
-            };
+            const currentState = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
             if (!currentState.sessionId) continue;
             const client = new OpenCodeClient(active.opencodeUrl, this.registry.getOpenCodePassword(instance.id));
             const prompt = `${autonomy?.initial_prompt ?? "Decide whether you have a useful proactive update. Stay silent if not."}\n\nIf and only if there is a useful message for the human, start your response with PROACTIVE: followed by the message. Otherwise respond exactly SILENT. Do not claim to have performed work you did not perform.`;
-            currentState.lastAutonomyAt = Date.now();
-            await fs.writeFile(statePath, JSON.stringify(currentState, null, 2), { mode: 0o600 });
+            await updateInstanceState<InstanceState>(
+              statePath,
+              state => { state.lastAutonomyAt = Date.now(); },
+              currentState
+            );
             const response = await client.prompt(currentState.sessionId, prompt);
             const text = OpenCodeClient.extractText(response);
-            currentState.lastInteractionAt = Date.now();
-            await fs.writeFile(statePath, JSON.stringify(currentState, null, 2), { mode: 0o600 });
+            await updateInstanceState<InstanceState>(
+              statePath,
+              state => { state.lastInteractionAt = Date.now(); },
+              currentState
+            );
             if (text.startsWith("PROACTIVE:") && active.slackChannelId) {
               const proactive = text.slice("PROACTIVE:".length).trim();
               if (proactive) await this.slack.postMessage(active.slackChannelId, proactive);

@@ -7,6 +7,7 @@ import type { AgentManager } from "../src/agents/manager.js";
 import type { AgentRegistry } from "../src/agents/registry.js";
 import type { IdentityCatalog } from "../src/identity/catalog.js";
 import type { SlackGateway } from "../src/slack/gateway.js";
+import { updateInstanceState, type InstanceState } from "../src/instance-state.js";
 
 const { configMock } = vi.hoisted(() => ({
   configMock: {
@@ -97,6 +98,29 @@ async function setup(status: string, lastInteractionAt: number, lastAutonomyAt =
 }
 
 describe("AgentScheduler idle handling", () => {
+  it("serializes concurrent state updates without losing fields", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agent-state-concurrency-"));
+    tempRoots.push(root);
+    const statePath = path.join(root, "instance-state.json");
+
+    await Promise.all([
+      updateInstanceState<InstanceState>(
+        statePath,
+        state => { state.lastInteractionAt = 1234; },
+        { identityFingerprint: "fingerprint" }
+      ),
+      updateInstanceState<InstanceState>(
+        statePath,
+        state => { state.lastAutonomyAt = 5678; },
+        { identityFingerprint: "fingerprint" }
+      )
+    ]);
+
+    const state = JSON.parse(await readFile(statePath, "utf8")) as InstanceState;
+    expect(state.lastInteractionAt).toBe(1234);
+    expect(state.lastAutonomyAt).toBe(5678);
+  });
+
   it("stops a running container after the configured inactivity period", async () => {
     configMock.autonomyEnabled = false;
     configMock.AGENT_IDLE_TIMEOUT_SECONDS = 1;

@@ -23,13 +23,7 @@ import {
 import { AGENT_HOME, createContainerEnvironment } from "./container-environment.js";
 import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
 import type { SlackGateway } from "../slack/gateway.js";
-
-interface InstanceState {
-  sessionId?: string;
-  identityFingerprint: string;
-  lastAutonomyAt?: number;
-  lastInteractionAt?: number;
-}
+import { updateInstanceState, type InstanceState } from "../instance-state.js";
 
 const MAX_SLACK_FILE_SIZE = 50 * 1024 * 1024;
 export type GitRepositoryAction = "update" | "push" | "checkout";
@@ -169,15 +163,19 @@ export class AgentManager {
     const endpoint = await this.resolveContainerEndpoint(containerId);
     const client = new OpenCodeClient(endpoint, this.registry.getOpenCodePassword(id));
     await client.waitForHealth(config.AGENT_STARTUP_TIMEOUT_MS);
-    let state: InstanceState = { identityFingerprint: identity.fingerprint };
-    try { state = JSON.parse(await fs.readFile(this.stateFile(id), "utf8")) as InstanceState; } catch { /* first start */ }
-    if (!state.sessionId) {
-      const session = await client.createSession(`${identity.manifest.name} - ${id.slice(0, 8)}`);
-      state.sessionId = session.id;
-    }
-    state.identityFingerprint = identity.fingerprint;
-    state.lastInteractionAt = Date.now();
-    await fs.writeFile(this.stateFile(id), JSON.stringify(state, null, 2), { mode: 0o600 });
+    const state = await updateInstanceState<InstanceState>(
+      this.stateFile(id),
+      async current => {
+        if (!current.sessionId) {
+          const session = await client.createSession(`${identity.manifest.name} - ${id.slice(0, 8)}`);
+          current.sessionId = session.id;
+        }
+        current.identityFingerprint = identity.fingerprint;
+        current.lastInteractionAt = Date.now();
+      },
+      { identityFingerprint: identity.fingerprint }
+    );
+    if (!state.sessionId) throw new Error("OpenCode session state is missing");
     this.registry.update(id, { opencodeUrl: endpoint, status: "running" });
     this.startOpenCodeEventWatcher(id, client, state.sessionId);
   }
@@ -333,9 +331,11 @@ export class AgentManager {
         throw new Error("Agent is not running");
       }
       const statePath = this.stateFile(id);
-      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
-      state.lastInteractionAt = Date.now();
-      await fs.writeFile(statePath, JSON.stringify(state, null, 2), { mode: 0o600 });
+      await updateInstanceState<InstanceState>(
+        statePath,
+        state => { state.lastInteractionAt = Date.now(); },
+        { identityFingerprint: "" }
+      );
       return await action(new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id)));
     } finally {
       const remaining = (this.activeInteractions.get(id) ?? 1) - 1;
@@ -404,8 +404,11 @@ export class AgentManager {
       const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
       if (!state.sessionId) throw new Error("OpenCode session state is missing");
       const saveInteractionTime = async () => {
-        state.lastInteractionAt = Date.now();
-        await fs.writeFile(statePath, JSON.stringify(state, null, 2), { mode: 0o600 });
+        await updateInstanceState<InstanceState>(
+          statePath,
+          current => { current.lastInteractionAt = Date.now(); },
+          { identityFingerprint: "", sessionId: state.sessionId }
+        );
       };
       await saveInteractionTime();
       const client = new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id));
@@ -449,8 +452,11 @@ export class AgentManager {
       const client = new OpenCodeClient(current.opencodeUrl, this.registry.getOpenCodePassword(instance.id));
       const accepted = await client.replyQuestion(claimed.questionId, answers);
       if (!accepted) throw new Error("OpenCode did not accept the answer to the pending question");
-      state.lastInteractionAt = Date.now();
-      await fs.writeFile(statePath, JSON.stringify(state, null, 2), { mode: 0o600 });
+      await updateInstanceState<InstanceState>(
+        statePath,
+        current => { current.lastInteractionAt = Date.now(); },
+        { identityFingerprint: "", sessionId: claimed.sessionId }
+      );
       this.questions.markAnswered(instance.id, claimed.questionId);
     } catch (error) {
       this.questions.release(instance.id, claimed.questionId);
@@ -498,8 +504,11 @@ export class AgentManager {
       if (state.sessionId !== claimed.sessionId) {
         throw new Error("Agent session changed while the permission request was pending");
       }
-      state.lastInteractionAt = Date.now();
-      await fs.writeFile(statePath, JSON.stringify(state, null, 2), { mode: 0o600 });
+      await updateInstanceState<InstanceState>(
+        statePath,
+        current => { current.lastInteractionAt = Date.now(); },
+        { identityFingerprint: "", sessionId: claimed.sessionId }
+      );
       const client = new OpenCodeClient(current.opencodeUrl, this.registry.getOpenCodePassword(instance.id));
       const accepted = await client.replyPermission(claimed.sessionId, claimed.permissionId, reply);
       if (!accepted) throw new Error("OpenCode did not accept the permission decision");
