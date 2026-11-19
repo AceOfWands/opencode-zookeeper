@@ -74,6 +74,7 @@ export default function App() {
       await refreshList();
     } catch (error) {
       setNotice({ message: errorMessage(error), kind: "error" });
+      throw error;
     }
   };
 

@@ -4,6 +4,11 @@ import yaml from "js-yaml";
 import { z } from "zod";
 import { config } from "../config.js";
 import { IdentityEnvironmentSchema } from "./environment.js";
+import {
+  IdentityAlreadyExistsError,
+  IdentityConflictError,
+  IdentityNotFoundError
+} from "./errors.js";
 
 const IdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "ID must use lowercase letters, numbers and hyphens");
 const RepositorySchema = z.object({
@@ -128,8 +133,13 @@ export class IdentityCatalogWriter {
     const value = validatePayload(input);
     const target = this.identityPath(value.id);
     await fs.mkdir(this.identitiesRoot, { recursive: true });
-    try { await fs.access(target); throw new Error(`Identity '${value.id}' already exists`); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    try {
+      await fs.access(target);
+      throw new IdentityAlreadyExistsError(value.id);
+    } catch (error) {
+      if (error instanceof IdentityAlreadyExistsError) throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
     try {
       await this.writeDirectory(temp, value);
@@ -144,7 +154,7 @@ export class IdentityCatalogWriter {
     const value = validatePayload(input);
     if (value.id !== id) throw new Error("Identity ID cannot be changed; duplicate the identity instead");
     if (value.expectedFingerprint && value.expectedFingerprint !== currentFingerprint) {
-      throw new Error("Identity was modified by another operation. Reload it before saving.");
+      throw new IdentityConflictError();
     }
     const target = this.identityPath(id);
     const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
@@ -170,6 +180,11 @@ export class IdentityCatalogWriter {
 
   async delete(id: string): Promise<void> {
     const target = this.identityPath(id);
-    await fs.rm(target, { recursive: true, force: false });
+    try {
+      await fs.rm(target, { recursive: true, force: false });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new IdentityNotFoundError(id);
+      throw error;
+    }
   }
 }

@@ -12,6 +12,11 @@ import { inspectSshKey, verifySshKeyPassphrase } from "../identity/ssh-key.js";
 import type { AgentManager } from "../agents/manager.js";
 import type { AgentRegistry } from "../agents/registry.js";
 import { registerAgentMcpServer } from "../mcp/server.js";
+import {
+  IdentityAlreadyExistsError,
+  IdentityConflictError,
+  IdentityNotFoundError
+} from "../identity/errors.js";
 
 const frontendRoot = path.resolve(process.cwd(), "frontend", "dist");
 
@@ -22,6 +27,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function withEnvironment(body: unknown, environment: Record<string, string>): Record<string, unknown> {
   if (!isRecord(body)) throw new Error("Identity body must be an object");
   return { ...body, environment };
+}
+
+function identityErrorResponse(error: unknown): { status: number; body: { error: string; code: string } } {
+  if (error instanceof IdentityNotFoundError) {
+    return { status: 404, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof IdentityAlreadyExistsError) {
+    return { status: 409, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof IdentityConflictError) {
+    return { status: 409, body: { error: error.message, code: error.code } };
+  }
+  return { status: 400, body: { error: String(error), code: "IDENTITY_INVALID" } };
 }
 
 export function buildHttpServer(
@@ -128,14 +146,20 @@ export function buildHttpServer(
     try {
       const { id } = request.params as { id: string };
       return await editor.get(id);
-    } catch (error) { return reply.code(404).send({ error: String(error) }); }
+    } catch (error) {
+      const response = identityErrorResponse(error);
+      return reply.code(response.status).send(response.body);
+    }
   });
   app.post("/api/identities", async (request, reply) => {
     try {
       await persistIdentity(request.body, payload => writer.create(payload));
       const id = isRecord(request.body) && typeof request.body.id === "string" ? request.body.id : undefined;
       return reply.code(201).send({ success: true, id });
-    } catch (error) { return reply.code(400).send({ error: String(error) }); }
+    } catch (error) {
+      const response = identityErrorResponse(error);
+      return reply.code(response.status).send(response.body);
+    }
   });
   app.put("/api/identities/:id", async (request, reply) => {
     try {
@@ -144,8 +168,8 @@ export function buildHttpServer(
       await persistIdentity(request.body, payload => writer.update(id, payload, current.fingerprint), current.manifest.ssh);
       return { success: true, id };
     } catch (error) {
-      const message = String(error);
-      return reply.code(message.includes("modified by another operation") ? 409 : 400).send({ error: message });
+      const response = identityErrorResponse(error);
+      return reply.code(response.status).send(response.body);
     }
   });
   app.delete("/api/identities/:id", async (request, reply) => {
@@ -154,7 +178,10 @@ export function buildHttpServer(
       await catalog.resolve(id);
       await writer.delete(id);
       return { success: true, id };
-    } catch (error) { return reply.code(400).send({ error: String(error) }); }
+    } catch (error) {
+      const response = identityErrorResponse(error);
+      return reply.code(response.status).send(response.body);
+    }
   });
 
   app.post("/api/identities/:id/validate", async (request, reply) => {
@@ -163,7 +190,10 @@ export function buildHttpServer(
       const identity = await catalog.resolve(id);
       environmentSecrets.resolve(identity.manifest.environment ?? {});
       return { valid: true, id, version: identity.manifest.version, fingerprint: identity.fingerprint };
-    } catch (error) { return reply.code(400).send({ valid: false, error: String(error) }); }
+    } catch (error) {
+      const response = identityErrorResponse(error);
+      return reply.code(response.status).send({ valid: false, ...response.body });
+    }
   });
 
   app.get("/api/agents", async () => registry.list());

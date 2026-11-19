@@ -1,7 +1,27 @@
-import type { EditableIdentity, IdentityDraft, IdentityPayload } from "./types";
+import type {
+  ApiErrorDetails,
+  EditableIdentity,
+  IdentityDraft,
+  IdentityPayload
+} from "./types";
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export class ApiError extends Error implements ApiErrorDetails {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export function isApiError(error: unknown): error is ApiError {
+  return error instanceof ApiError;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -64,13 +84,15 @@ export function createApiClient(
     }
     if (response.status === 401) {
       onUnauthorized();
-      throw new Error("Authentication required");
+      throw new ApiError("Authentication required", 401, "UNAUTHORIZED");
     }
     if (!response.ok) {
-      const message = typeof data === "object" && data !== null && "error" in data
-        ? String(data.error)
+      const record = isRecord(data) ? data : {};
+      const message = typeof record.error === "string"
+        ? record.error
         : `Request failed (${response.status})`;
-      throw new Error(message);
+      const code = typeof record.code === "string" ? record.code : "HTTP_ERROR";
+      throw new ApiError(message, response.status, code);
     }
     return data as T;
   };

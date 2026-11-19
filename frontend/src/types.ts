@@ -109,3 +109,8 @@ export interface IdentityPayload {
   sshPassphrase: string;
   expectedFingerprint?: string;
 }
+
+export interface ApiErrorDetails {
+  status: number;
+  code: string;
+}

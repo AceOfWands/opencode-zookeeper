@@ -3,8 +3,44 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { IdentityCatalog } from "../src/identity/catalog.js";
+import { IdentityCatalogWriter } from "../src/identity/catalog-writer.js";
+import {
+  IdentityAlreadyExistsError,
+  IdentityConflictError,
+  IdentityNotFoundError
+} from "../src/identity/errors.js";
 
 describe("IdentityCatalog", () => {
+  it("throws a typed error when an identity is missing", async () => {
+    const catalog = new IdentityCatalog("identity-catalog");
+    await expect(catalog.resolve("missing-identity")).rejects.toBeInstanceOf(IdentityNotFoundError);
+  });
+
+  it("throws typed errors for duplicate identities and conflicts", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "identity-errors-"));
+    try {
+      const writer = new IdentityCatalogWriter(root);
+      const payload = {
+        id: "test-agent",
+        name: "Test Agent",
+        version: "1.0.0",
+        instructions: "instructions",
+        opencodeConfig: {},
+        repositories: [],
+        skills: []
+      };
+      await writer.create(payload);
+      await expect(writer.create(payload)).rejects.toBeInstanceOf(IdentityAlreadyExistsError);
+      await expect(writer.update(
+        "test-agent",
+        { ...payload, expectedFingerprint: "1".repeat(64) },
+        "0".repeat(64)
+      ))
+        .rejects.toBeInstanceOf(IdentityConflictError);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
   it("loads and validates the sample identity", async () => {
     const catalog = new IdentityCatalog("identity-catalog");
     const identity = await catalog.resolve("software-architect");

@@ -5,6 +5,7 @@ import yaml from "js-yaml";
 import { z } from "zod";
 import { config } from "../config.js";
 import { IdentityEnvironmentSchema } from "./environment.js";
+import { IdentityNotFoundError } from "./errors.js";
 import type { IdentityManifest, RepositorySpec, ResolvedIdentity } from "../types.js";
 
 const RepositorySchema = z.object({
@@ -122,7 +123,14 @@ export class IdentityCatalog {
   async resolve(id: string): Promise<ResolvedIdentity> {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) throw new Error("Invalid identity id");
     const root = path.resolve(this.root, "identities", id);
-    const raw = yaml.load(await fs.readFile(path.join(root, "identity.yaml"), "utf8"));
+    let manifestText: string;
+    try {
+      manifestText = await fs.readFile(path.join(root, "identity.yaml"), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new IdentityNotFoundError(id);
+      throw error;
+    }
+    const raw = yaml.load(manifestText);
     const manifest = ManifestSchema.parse(raw) as IdentityManifest;
     if (manifest.id !== id) throw new Error(`Manifest id '${manifest.id}' does not match directory '${id}'`);
 
