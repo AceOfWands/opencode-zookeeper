@@ -1,0 +1,352 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { config } from "../config.js";
+import { logger } from "../logger.js";
+import type { AgentRegistry } from "./registry.js";
+import type { SlackGateway } from "../slack/gateway.js";
+import { AgentQuestionRegistry, type PendingAgentQuestion } from "./questions.js";
+import { AgentPermissionRegistry, type PendingAgentPermission } from "./permissions.js";
+import { parseQuestionAnswers } from "./question-answers.js";
+import { updateInstanceState, type InstanceState } from "../instance-state.js";
+import { AgentActivityCoordinator } from "./activity.js";
+import {
+  isOpenCodePermissionRequest,
+  isOpenCodeQuestionRequest,
+  OpenCodeClient,
+  type OpenCodePermissionReply,
+  type OpenCodeOAuthAuthorization,
+  type OpenCodeProvider
+} from "../opencode/client.js";
+
+export class AgentInteractionService {
+  private readonly questions = new AgentQuestionRegistry();
+  private readonly permissions = new AgentPermissionRegistry();
+  private readonly eventWatchers = new Map<string, AbortController>();
+
+  constructor(
+    private readonly registry: AgentRegistry,
+    private readonly slack: SlackGateway,
+    private readonly activity: AgentActivityCoordinator,
+    private readonly ensureRunning: (id: string) => Promise<void>
+  ) {}
+
+  private stateFile(id: string): string {
+    return path.join(config.instanceRoot, id, "instance-state.json");
+  }
+
+  startOpenCodeEventWatcher(id: string, client: OpenCodeClient, sessionId: string): void {
+    this.stopOpenCodeEventWatcher(id);
+    const controller = new AbortController();
+    this.eventWatchers.set(id, controller);
+    void this.watchOpenCodeEvents(id, sessionId, client, controller.signal).catch(error => {
+      if (!controller.signal.aborted) {
+        logger.error({ err: error, instanceId: id }, "OpenCode event watcher stopped unexpectedly");
+      }
+      if (this.eventWatchers.get(id) === controller) this.eventWatchers.delete(id);
+    });
+  }
+
+  stopOpenCodeEventWatcher(id: string): void {
+    this.eventWatchers.get(id)?.abort();
+    this.eventWatchers.delete(id);
+  }
+
+  private async watchOpenCodeEvents(
+    id: string,
+    sessionId: string,
+    client: OpenCodeClient,
+    signal: AbortSignal
+  ): Promise<void> {
+    while (!signal.aborted) {
+      try {
+        await this.deliverUndeliveredQuestions(id);
+        await this.deliverUndeliveredPermissions(id);
+        for await (const event of client.events(signal)) {
+          if (signal.aborted) return;
+          if (event.type === "question.asked") await this.handleQuestionEvent(id, sessionId, event.properties);
+          if (event.type === "permission.asked") await this.handlePermissionEvent(id, sessionId, event.properties);
+        }
+        if (!signal.aborted) logger.warn({ instanceId: id }, "OpenCode event stream ended; reconnecting");
+      } catch (error) {
+        if (signal.aborted) return;
+        logger.warn({ err: error, instanceId: id }, "OpenCode event stream failed; reconnecting");
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+
+  private async handleQuestionEvent(id: string, sessionId: string, properties: Record<string, unknown>): Promise<void> {
+    if (!isOpenCodeQuestionRequest(properties)) {
+      logger.warn({ instanceId: id }, "Ignoring malformed OpenCode question event");
+      return;
+    }
+    if (properties.sessionID !== sessionId) return;
+    const instance = this.registry.get(id);
+    if (!instance?.slackChannelId) throw new Error("Cannot deliver an agent question without a Slack channel");
+    const created = this.questions.create({
+      agentId: id,
+      questionId: properties.id,
+      sessionId: properties.sessionID,
+      channelId: instance.slackChannelId,
+      questions: properties.questions,
+      status: "pending"
+    });
+    if (created) logger.info({ instanceId: id, questionId: properties.id }, "Received an OpenCode question");
+    await this.deliverUndeliveredQuestions(id);
+  }
+
+  private async handlePermissionEvent(id: string, sessionId: string, properties: Record<string, unknown>): Promise<void> {
+    if (!isOpenCodePermissionRequest(properties)) {
+      logger.warn({ instanceId: id }, "Ignoring malformed OpenCode permission event");
+      return;
+    }
+    if (properties.sessionID !== sessionId) return;
+    const instance = this.registry.get(id);
+    if (!instance?.slackChannelId) throw new Error("Cannot deliver an agent permission without a Slack channel");
+    const created = this.permissions.create(id, instance.slackChannelId, properties);
+    if (created) {
+      logger.info({ instanceId: id, permissionId: properties.id, permission: properties.permission },
+        "Received an OpenCode permission request");
+    }
+    await this.deliverUndeliveredPermissions(id);
+  }
+
+  private async deliverUndeliveredQuestions(id: string): Promise<void> {
+    const instance = this.registry.get(id);
+    if (!instance?.slackChannelId) {
+      if (this.questions.listUndelivered(id).length > 0) {
+        throw new Error("Cannot deliver pending agent questions without a Slack channel");
+      }
+      return;
+    }
+    for (const question of this.questions.listUndelivered(id)) {
+      const threadTs = await this.slack.postQuestion(instance.slackChannelId, instance.displayName, {
+        id: question.questionId,
+        sessionID: question.sessionId,
+        questions: question.questions
+      });
+      this.questions.setThreadTs(id, question.questionId, threadTs);
+      logger.info({ instanceId: id, questionId: question.questionId, threadTs }, "Posted agent question to Slack");
+    }
+  }
+
+  private async deliverUndeliveredPermissions(id: string): Promise<void> {
+    const instance = this.registry.get(id);
+    if (!instance?.slackChannelId) {
+      if (this.permissions.listUndelivered(id).length > 0) {
+        throw new Error("Cannot deliver pending agent permissions without a Slack channel");
+      }
+      return;
+    }
+    for (const permission of this.permissions.listUndelivered(id)) {
+      const threadTs = await this.slack.postPermission(instance.slackChannelId, instance.displayName, {
+        id: permission.permissionId,
+        sessionID: permission.sessionId,
+        permission: permission.permission,
+        patterns: permission.patterns,
+        always: permission.always,
+        metadata: permission.metadata,
+        ...(permission.message ? { message: permission.message } : {})
+      });
+      this.permissions.setThreadTs(id, permission.permissionId, threadTs);
+      logger.info({
+        instanceId: id,
+        permissionId: permission.permissionId,
+        permission: permission.permission,
+        threadTs
+      }, "Posted agent permission request to Slack");
+    }
+  }
+
+  private async withOpenCodeClient<T>(id: string, action: (client: OpenCodeClient) => Promise<T>): Promise<T> {
+    this.activity.begin(id);
+    try {
+      const idleStop = this.activity.getIdleStop(id);
+      if (idleStop) await idleStop;
+      await this.ensureRunning(id);
+      const instance = this.registry.get(id);
+      if (!instance?.containerId || !instance.opencodeUrl || instance.status !== "running") {
+        throw new Error("Agent is not running");
+      }
+      await updateInstanceState<InstanceState>(
+        this.stateFile(id),
+        state => { state.lastInteractionAt = Date.now(); },
+        { identityFingerprint: "" }
+      );
+      return await action(new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id)));
+    } finally {
+      this.activity.end(id);
+    }
+  }
+
+  async listProviderAuth(instanceId: string): Promise<{
+    providers: OpenCodeProvider[];
+    connected: string[];
+    oauthProviders: string[];
+  }> {
+    return this.withOpenCodeClient(instanceId, async client => {
+      const [providers, methods] = await Promise.all([
+        client.providers(),
+        client.providerAuthMethods()
+      ]);
+      return {
+        providers: providers.all,
+        connected: providers.connected,
+        oauthProviders: Object.entries(methods)
+          .filter(([, authMethods]) => authMethods.some(method => method.type === "oauth"))
+          .map(([providerId]) => providerId)
+      };
+    });
+  }
+
+  async authorizeProviderOAuth(instanceId: string, providerId: string): Promise<OpenCodeOAuthAuthorization> {
+    return this.withOpenCodeClient(instanceId, async client => {
+      const methods = await client.providerAuthMethods();
+      const methodIndex = methods[providerId]?.findIndex(method => method.type === "oauth") ?? -1;
+      if (methodIndex < 0) throw new Error(`Provider '${providerId}' does not offer OAuth authentication`);
+      const authorization = await client.authorizeProviderOAuth(providerId, methodIndex);
+      if (!authorization) throw new Error(`Provider '${providerId}' returned no OAuth authorization details`);
+      return authorization;
+    });
+  }
+
+  async completeProviderOAuth(instanceId: string, providerId: string, code?: string): Promise<void> {
+    await this.withOpenCodeClient(instanceId, async client => {
+      const methods = await client.providerAuthMethods();
+      const methodIndex = methods[providerId]?.findIndex(method => method.type === "oauth") ?? -1;
+      if (methodIndex < 0) throw new Error(`Provider '${providerId}' does not offer OAuth authentication`);
+      const accepted = await client.providerOAuthCallback(providerId, methodIndex, code);
+      if (!accepted) throw new Error(`Provider '${providerId}' did not accept the OAuth callback`);
+    });
+  }
+
+  async sendMessage(id: string, text: string): Promise<string> {
+    this.activity.begin(id);
+    try {
+      const idleStop = this.activity.getIdleStop(id);
+      if (idleStop) await idleStop;
+      let instance = this.registry.get(id);
+      if (!instance) throw new Error("Agent not found");
+      if (instance.status === "idle" || instance.status === "stopped") {
+        await this.ensureRunning(id);
+        instance = this.registry.get(id);
+      }
+      if (!instance?.containerId || !instance.opencodeUrl || instance.status !== "running") {
+        throw new Error("Agent is not running");
+      }
+      const statePath = this.stateFile(id);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      if (!state.sessionId) throw new Error("OpenCode session state is missing");
+      const saveInteractionTime = async () => {
+        await updateInstanceState<InstanceState>(
+          statePath,
+          current => { current.lastInteractionAt = Date.now(); },
+          { identityFingerprint: "", sessionId: state.sessionId }
+        );
+      };
+      await saveInteractionTime();
+      const client = new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id));
+      const message = await client.prompt(state.sessionId, text);
+      await saveInteractionTime();
+      return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
+    } finally {
+      this.activity.end(id);
+    }
+  }
+
+  getPendingQuestion(channelId: string, threadTs: string): PendingAgentQuestion | undefined {
+    return this.questions.getByThread(channelId, threadTs);
+  }
+
+  async replyToQuestion(question: PendingAgentQuestion, userId: string, text: string): Promise<void> {
+    if (userId !== config.SLACK_OWNER_USER_ID) throw new Error("Only the configured Slack owner can answer agent questions");
+    const instance = this.registry.getByChannel(question.channelId);
+    if (!instance || instance.id !== question.agentId) throw new Error("Agent question channel is no longer available");
+    const claimed = this.questions.claim(question.agentId, question.questionId);
+    if (!claimed || claimed.channelId !== question.channelId || claimed.sessionId !== question.sessionId) {
+      throw new Error("This agent question is no longer pending");
+    }
+
+    this.activity.begin(instance.id);
+    try {
+      await this.ensureRunning(instance.id);
+      const current = this.registry.get(instance.id);
+      if (!current?.opencodeUrl) throw new Error("Agent is not running");
+      const statePath = this.stateFile(instance.id);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      if (state.sessionId !== claimed.sessionId) throw new Error("Agent session changed while the question was pending");
+      const answers = parseQuestionAnswers({
+        id: claimed.questionId,
+        sessionID: claimed.sessionId,
+        questions: claimed.questions
+      }, text);
+      const client = new OpenCodeClient(current.opencodeUrl, this.registry.getOpenCodePassword(instance.id));
+      const accepted = await client.replyQuestion(claimed.questionId, answers);
+      if (!accepted) throw new Error("OpenCode did not accept the answer to the pending question");
+      await updateInstanceState<InstanceState>(
+        statePath,
+        current => { current.lastInteractionAt = Date.now(); },
+        { identityFingerprint: "", sessionId: claimed.sessionId }
+      );
+      this.questions.markAnswered(instance.id, claimed.questionId);
+    } catch (error) {
+      this.questions.release(instance.id, claimed.questionId);
+      throw error;
+    } finally {
+      this.activity.end(instance.id);
+    }
+  }
+
+  getPendingPermission(channelId: string, threadTs: string): PendingAgentPermission | undefined {
+    return this.permissions.getByThread(channelId, threadTs);
+  }
+
+  async replyToPermission(
+    permission: PendingAgentPermission,
+    userId: string,
+    reply: OpenCodePermissionReply
+  ): Promise<void> {
+    if (userId !== config.SLACK_OWNER_USER_ID) {
+      throw new Error("Only the configured Slack owner can answer agent permission requests");
+    }
+    if (reply === "always" && permission.always.length === 0) {
+      throw new Error("OpenCode did not provide a persistent permission scope");
+    }
+    const instance = this.registry.getByChannel(permission.channelId);
+    if (!instance || instance.id !== permission.agentId) {
+      throw new Error("Agent permission channel is no longer available");
+    }
+    const claimed = this.permissions.claim(permission.agentId, permission.permissionId);
+    if (!claimed || claimed.channelId !== permission.channelId || claimed.sessionId !== permission.sessionId) {
+      throw new Error("This agent permission request is no longer pending");
+    }
+
+    this.activity.begin(instance.id);
+    let replied = false;
+    try {
+      await this.ensureRunning(instance.id);
+      const current = this.registry.get(instance.id);
+      if (!current?.opencodeUrl) throw new Error("Agent is not running");
+      const statePath = this.stateFile(instance.id);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      if (state.sessionId !== claimed.sessionId) {
+        throw new Error("Agent session changed while the permission request was pending");
+      }
+      await updateInstanceState<InstanceState>(
+        statePath,
+        current => { current.lastInteractionAt = Date.now(); },
+        { identityFingerprint: "", sessionId: claimed.sessionId }
+      );
+      const client = new OpenCodeClient(current.opencodeUrl, this.registry.getOpenCodePassword(instance.id));
+      const accepted = await client.replyPermission(claimed.sessionId, claimed.permissionId, reply);
+      if (!accepted) throw new Error("OpenCode did not accept the permission decision");
+      replied = true;
+      this.permissions.markReplied(instance.id, claimed.permissionId);
+    } catch (error) {
+      if (!replied) this.permissions.release(instance.id, claimed.permissionId);
+      throw error;
+    } finally {
+      this.activity.end(instance.id);
+    }
+  }
+}
