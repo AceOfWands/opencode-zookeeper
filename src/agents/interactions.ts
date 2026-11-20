@@ -123,7 +123,6 @@ export class AgentInteractionService {
     const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
     if (!state.pendingSlackThreadTs) return;
 
-    const threadTs = state.pendingSlackThreadTs;
     await updateInstanceState<InstanceState>(
       statePath,
       current => { current.pendingSlackThreadTs = undefined; },
@@ -138,7 +137,7 @@ export class AgentInteractionService {
 
     const instance = this.registry.get(id);
     if (!instance?.slackChannelId) return;
-    await this.slack.postMessage(instance.slackChannelId, text, threadTs);
+    await this.slack.postMessage(instance.slackChannelId, text);
     await updateInstanceState<InstanceState>(
       statePath,
       current => { current.lastInteractionAt = Date.now(); },
@@ -255,7 +254,7 @@ export class AgentInteractionService {
     });
   }
 
-  async sendMessage(id: string, text: string, slackThreadTs?: string): Promise<string> {
+  async sendMessage(id: string, text: string, _slackThreadTs?: string): Promise<string> {
     this.activity.begin(id);
     try {
       const idleStop = this.activity.getIdleStop(id);
@@ -281,26 +280,7 @@ export class AgentInteractionService {
       };
       await saveInteractionTime();
       const client = new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id));
-      if (slackThreadTs) {
-        await updateInstanceState<InstanceState>(
-          statePath,
-          current => { current.pendingSlackThreadTs = slackThreadTs; },
-          state
-        );
-        try {
-          await client.promptAsync(state.sessionId, text);
-        } catch (error) {
-          await updateInstanceState<InstanceState>(
-            statePath,
-            current => { current.pendingSlackThreadTs = undefined; },
-            state
-          );
-          throw error;
-        }
-        await saveInteractionTime();
-        return "";
-      }
-
+      // Slack responses are always posted to the channel, never to a user-created thread.
       const message = await client.prompt(state.sessionId, text);
       await saveInteractionTime();
       return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";

@@ -17,7 +17,7 @@ const { app, appConstructor, eventHandlers, messageHandlers } = vi.hoisted(() =>
     }),
     message: vi.fn((handler: unknown) => messages.set("message", handler as (payload: unknown) => Promise<void>)),
     client: {
-      conversations: { list: vi.fn() },
+      conversations: { list: vi.fn(), replies: vi.fn() },
       files: { info: vi.fn(), uploadV2: vi.fn().mockResolvedValue({ ok: true }) },
       chat: { postMessage: vi.fn().mockResolvedValue({ ts: "question-ts" }) }
     },
@@ -44,7 +44,7 @@ vi.mock("../src/config.js", () => ({
   },
   slackConfigured: () => true
 }));
-vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 import { SlackGateway } from "../src/slack/gateway.js";
 
@@ -56,6 +56,7 @@ describe("SlackGateway channel lifecycle", () => {
     app.message.mockClear();
     app.client.files.info.mockReset();
     app.client.files.uploadV2.mockReset();
+    app.client.conversations.replies.mockReset();
     app.client.chat.postMessage.mockClear();
   });
 
@@ -96,6 +97,33 @@ describe("SlackGateway channel lifecycle", () => {
     });
 
     expect(onMessage).toHaveBeenCalledWith("agent-1", "Hello", "C-stopped");
+  });
+
+  it("posts an agent response to the channel even when the user message is in a thread", async () => {
+    const onMessage = vi.fn().mockResolvedValue("Final answer");
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "running" })
+    };
+    new SlackGateway(registry as never, {} as never, onMessage, vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread: vi.fn(),
+      submitPermissionReply: vi.fn()
+    });
+
+    await messageHandlers.get("message")!({
+      message: { channel: "C-agent", user: "U-human", text: "Continue", thread_ts: "existing-thread" },
+      say: vi.fn()
+    });
+
+    expect(onMessage).toHaveBeenCalledWith("agent-1", "Continue", "C-agent");
+    expect(app.client.chat.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      channel: "C-agent",
+      text: "Final answer"
+    }));
+    expect(app.client.chat.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+      thread_ts: "existing-thread"
+    }));
   });
 
   it("transcribes Slack audio and forwards the transcript as text", async () => {
@@ -274,6 +302,53 @@ describe("SlackGateway channel lifecycle", () => {
       thread_ts: "permission-ts",
       text: "Permission granted for this request only."
     }));
+  });
+
+  it("resolves a reaction on a Slack thread reply to the permission root", async () => {
+    const pending = {
+      agentId: "agent-1",
+      permissionId: "per-reaction-reply",
+      sessionId: "session-1",
+      channelId: "C-agent",
+      threadTs: "permission-ts",
+      permission: "bash",
+      patterns: ["npm test"],
+      always: [],
+      metadata: {},
+      status: "pending" as const
+    };
+    const submitPermissionReply = vi.fn().mockResolvedValue(undefined);
+    const getPendingPermissionByThread = vi.fn()
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(pending);
+    const registry = {
+      getByChannel: vi.fn().mockReturnValue({ id: "agent-1", status: "running" })
+    };
+    app.client.conversations.replies.mockResolvedValue({
+      messages: [{ ts: "reply-ts", thread_ts: "permission-ts" }]
+    });
+    new SlackGateway(registry as never, {} as never, vi.fn(), vi.fn(), vi.fn(), vi.fn(), {
+      getPendingByThread: vi.fn(),
+      submitAnswer: vi.fn(),
+      getPendingPermissionByThread,
+      submitPermissionReply
+    });
+
+    await eventHandlers.get("reaction_added")!({
+      event: {
+        reaction: "white_check_mark",
+        user: "owner",
+        item: { type: "message", channel: "C-agent", ts: "reply-ts" }
+      }
+    });
+
+    expect(app.client.conversations.replies).toHaveBeenCalledWith({
+      channel: "C-agent",
+      ts: "reply-ts",
+      limit: 1
+    });
+    expect(getPendingPermissionByThread).toHaveBeenNthCalledWith(2, "C-agent", "permission-ts");
+    expect(submitPermissionReply).toHaveBeenCalledWith(pending, "owner", "once");
   });
 
   it("does not allow another Slack user to decide a permission with a check mark reaction", async () => {

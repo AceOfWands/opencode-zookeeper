@@ -77,7 +77,7 @@ export class SlackGateway {
   constructor(
     private readonly registry: AgentRegistry,
     private readonly catalog: IdentityCatalog,
-    private readonly onMessage: (instanceId: string, text: string, channelId: string, threadTs?: string) => Promise<void>,
+    private readonly onMessage: (instanceId: string, text: string, channelId: string, threadTs?: string) => Promise<string | void>,
     private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>,
     private readonly onChannelArchived: (channelId: string) => Promise<void>,
     private readonly onChannelDeleted: (channelId: string) => Promise<void>,
@@ -230,17 +230,25 @@ export class SlackGateway {
     this.app.event("channel_deleted", async ({ event }) => this.handleChannelDeleted(event.channel));
     this.app.event("group_deleted", async ({ event }) => this.handleChannelDeleted(event.channel));
     this.app.event("reaction_added", async ({ event }) => {
-      if (event.reaction !== "white_check_mark" || event.item.type !== "message") return;
+      if (event.reaction !== "white_check_mark" || event.item?.type !== "message") return;
       const channel = event.item.channel;
       const threadTs = event.item.ts;
+      if (!channel || !threadTs) return;
       const userId = event.user;
       const instance = this.registry.getByChannel(channel);
       if (!instance || (instance.status !== "running" && instance.status !== "idle" && instance.status !== "stopped")) return;
-      const pendingPermission = this.interactionCallbacks.getPendingPermissionByThread(channel, threadTs);
+      let pendingPermission = this.interactionCallbacks.getPendingPermissionByThread(channel, threadTs);
+      if (!pendingPermission) {
+        const resolvedThreadTs = await this.resolveSlackThreadTs(channel, threadTs);
+        if (resolvedThreadTs && resolvedThreadTs !== threadTs) {
+          pendingPermission = this.interactionCallbacks.getPendingPermissionByThread(channel, resolvedThreadTs);
+        }
+      }
       if (!pendingPermission) return;
+      const permissionThreadTs = pendingPermission.threadTs ?? threadTs;
       if (userId !== config.SLACK_OWNER_USER_ID) {
         try {
-          await this.postMessage(channel, "Only the configured Slack owner can answer this permission request.", threadTs);
+          await this.postMessage(channel, "Only the configured Slack owner can answer this permission request.", permissionThreadTs);
         } catch (error) {
           logger.error({ err: error, instanceId: instance.id, permissionId: pendingPermission.permissionId }, "Permission reaction authorization notice failed");
         }
@@ -255,14 +263,14 @@ export class SlackGateway {
           permissionId: pendingPermission.permissionId
         }, "Slack agent permission reaction failed");
         try {
-          await this.postMessage(channel, "I could not submit that permission decision. The request remains pending.", threadTs);
+          await this.postMessage(channel, "I could not submit that permission decision. The request remains pending.", permissionThreadTs);
         } catch (noticeError) {
           logger.error({ err: noticeError, instanceId: instance.id, permissionId: pendingPermission.permissionId }, "Permission reaction failure notice failed");
         }
         return;
       }
       try {
-        await this.postMessage(channel, "Permission granted for this request only.", threadTs);
+        await this.postMessage(channel, "Permission granted for this request only.", permissionThreadTs);
       } catch (error) {
         logger.error({
           err: error,
@@ -270,7 +278,7 @@ export class SlackGateway {
           permissionId: pendingPermission.permissionId
         }, "Permission reaction confirmation failed");
         try {
-          await this.postMessage(channel, "The permission decision was accepted, but I could not post the confirmation.", threadTs);
+          await this.postMessage(channel, "The permission decision was accepted, but I could not post the confirmation.", permissionThreadTs);
         } catch (noticeError) {
           logger.error({ err: noticeError, instanceId: instance.id, permissionId: pendingPermission.permissionId }, "Permission reaction confirmation notice failed");
         }
@@ -386,11 +394,9 @@ export class SlackGateway {
         }
       }
       try {
-        const threadTs = msg.thread_ts ?? (msg as typeof msg & { ts?: string }).ts;
-        if (threadTs) {
-          await this.onMessage(instance.id, messageText, msg.channel, threadTs);
-        } else {
-          await this.onMessage(instance.id, messageText, msg.channel);
+        const response = await this.onMessage(instance.id, messageText, msg.channel);
+        if (typeof response === "string" && response) {
+          await this.postMessage(msg.channel, response);
         }
       } catch (error) {
         logger.error({ err: error, instanceId: instance.id }, "Slack message handling failed");
@@ -446,6 +452,24 @@ export class SlackGateway {
 
   async stop(): Promise<void> {
     if (this.app) await this.app.stop();
+  }
+
+  private async resolveSlackThreadTs(channel: string, messageTs: string): Promise<string | undefined> {
+    if (!this.app) return undefined;
+    try {
+      const response = await this.app.client.conversations.replies({
+        channel,
+        ts: messageTs,
+        limit: 1
+      });
+      const message = response.messages?.find(candidate => candidate.ts === messageTs)
+        ?? response.messages?.[0];
+      if (!message) return undefined;
+      return typeof message.thread_ts === "string" ? message.thread_ts : messageTs;
+    } catch (error) {
+      logger.debug({ err: error, channel, messageTs }, "Could not resolve Slack reaction thread");
+      return undefined;
+    }
   }
 
   async createPrivateChannel(name: string): Promise<string | undefined> {
