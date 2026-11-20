@@ -334,7 +334,9 @@ export class AgentWorkspaceService {
       ["protocol.file.allow", "always"],
       ["protocol.ext.allow", "never"],
       ["core.fsmonitor", "false"],
-      ["safe.directory", containerDirectory]
+      ["safe.directory", containerDirectory],
+      ["core.autocrlf", "false"],
+      ["core.eol", "lf"]
     ];
     const gitEnvironment = (withSshCredentials: boolean, filterDrivers: string[] = []) => {
       const entries = [...configEntries];

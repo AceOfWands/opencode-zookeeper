@@ -136,10 +136,18 @@ export class IdentityProvisioner {
         const destination = path.resolve(workspace, repository.destination);
         if (!destination.startsWith(workspace + path.sep)) throw new Error("Repository destination escapes workspace");
         await fs.mkdir(path.dirname(destination), { recursive: true });
-        const args = ["clone", "--depth", "1"];
+        const args = [
+          "-c", "core.autocrlf=false",
+          "-c", "core.eol=lf",
+          "clone", "--depth", "1"
+        ];
         if (repository.branch) args.push("--branch", repository.branch);
         args.push(repository.url, destination);
-        const env = { ...process.env };
+        const env = {
+          ...process.env,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null"
+        };
         const isSshRepository = repository.url.startsWith("git@") || /^ssh:\/\//i.test(repository.url);
         if (sshKeyPath && isSshRepository) env.GIT_SSH_COMMAND = formatGitSshCommand(sshKeyPath);
         if (sshPassphrase && askPassPath && isSshRepository) {
