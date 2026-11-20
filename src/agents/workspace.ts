@@ -298,7 +298,7 @@ export class AgentWorkspaceService {
     }
 
     const containerDirectory = path.posix.join("/workspace", ...destinationParts);
-    const usesSsh = action !== "checkout" &&
+    const usesSsh =
       (repository.url.startsWith("git@") || /^ssh:\/\//i.test(repository.url));
     let sshKeyPath: string | undefined;
     let sshPassphrase: string | undefined;
@@ -443,14 +443,45 @@ export class AgentWorkspaceService {
       });
     }
 
-    return runInHelper(action === "push", async helperId => {
+    return runInHelper(action === "push" || action === "checkout", async helperId => {
       await assertGitRoot(helperId);
       if (action === "checkout") {
         const branchResult = await runGit(helperId, ["check-ref-format", "--branch", branch!]);
         if (branchResult.exitCode !== 0) throw new Error("Invalid branch name");
-        const result = await runGit(helperId, ["switch", branch!]);
-        throwGitError(result, "checkout");
-        return result.output.trim() || `Git checkout completed for ${requestedDestination}.`;
+        const localBranch = await runGit(helperId, [
+          "show-ref", "--verify", "--quiet", `refs/heads/${branch}`
+        ]);
+        if (localBranch.exitCode === 0) {
+          const result = await runGit(helperId, ["switch", branch!]);
+          throwGitError(result, "checkout");
+          return result.output.trim() || `Git checkout completed for ${requestedDestination}.`;
+        }
+        if (localBranch.exitCode !== 1) throwGitError(localBranch, "local branch lookup");
+
+        const remote = await runGit(helperId, ["remote", "get-url", "origin"]);
+        throwGitError(remote, "remote lookup");
+        if (remote.output.trim() !== repository.url) {
+          throw new Error("Git origin does not match the repository URL configured for this identity");
+        }
+        const fetched = await runGit(helperId, [
+          "fetch",
+          "--upload-pack=git-upload-pack",
+          "origin",
+          `+refs/heads/${branch}:refs/remotes/origin/${branch}`
+        ], true);
+        throwGitError(fetched, "remote branch fetch");
+        const filters = await runGit(helperId, [
+          "config", "--local", "--name-only", "--get-regexp", "^filter\\..*\\.(smudge|process|clean)$"
+        ]);
+        if (filters.exitCode !== 0 && filters.exitCode !== 1) throwGitError(filters, "filter inspection");
+        const filterDrivers = [...new Set(filters.output.split(/\r?\n/)
+          .map(line => /^filter\.(.+)\.(?:smudge|process|clean)$/i.exec(line)?.[1])
+          .filter((driver): driver is string => Boolean(driver)))];
+        const result = await runGit(helperId, [
+          "switch", "--track", "-c", branch!, `origin/${branch}`
+        ], false, filterDrivers);
+        throwGitError(result, "remote branch checkout");
+        return result.output.trim() || `Git checkout completed for ${requestedDestination} (created branch ${branch} from origin/${branch}).`;
       }
       const upstreamBranch = await assertConfiguredUpstream(helperId, true);
       const result = await runGit(helperId, [

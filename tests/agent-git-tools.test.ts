@@ -40,6 +40,9 @@ describe("agent Git tools", () => {
         return { output: "/workspace/service\n", exitCode: 0 };
       }
       if (args[0] === "rev-parse") return { output: "origin/main\n", exitCode: 0 };
+      if (args[0] === "show-ref" && args[3] === "refs/heads/feature/remote") {
+        return { output: "", exitCode: 1 };
+      }
       if (args[0] === "remote") return { output: "https://example.test/service.git\n", exitCode: 0 };
       if (args[0] === "config") return { output: "", exitCode: 1 };
       return { output: "", exitCode: 0 };
@@ -60,10 +63,11 @@ describe("agent Git tools", () => {
     await manager.gitRepositoryAction(agentId, "update", "service");
     await manager.gitRepositoryAction(agentId, "push", "service");
     await manager.gitRepositoryAction(agentId, "checkout", "service", "feature/fix");
+    await manager.gitRepositoryAction(agentId, "checkout", "service", "feature/remote");
 
-    expect(create).toHaveBeenCalledTimes(4);
-    expect(start).toHaveBeenCalledTimes(4);
-    expect(remove).toHaveBeenCalledTimes(4);
+    expect(create).toHaveBeenCalledTimes(5);
+    expect(start).toHaveBeenCalledTimes(5);
+    expect(remove).toHaveBeenCalledTimes(5);
     expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({
       image: config.AGENT_IMAGE,
       env: {},
@@ -87,6 +91,13 @@ describe("agent Git tools", () => {
     ], "/workspace/service", expect.objectContaining({ GIT_TERMINAL_PROMPT: "0" }));
     expect(exec).toHaveBeenCalledWith("git-helper", "git", ["switch", "feature/fix"],
       "/workspace/service", expect.any(Object));
+    expect(exec).toHaveBeenCalledWith("git-helper", "git", [
+      "fetch", "--upload-pack=git-upload-pack", "origin",
+      "+refs/heads/feature/remote:refs/remotes/origin/feature/remote"
+    ], "/workspace/service", expect.any(Object));
+    expect(exec).toHaveBeenCalledWith("git-helper", "git", [
+      "switch", "--track", "-c", "feature/remote", "origin/feature/remote"
+    ], "/workspace/service", expect.any(Object));
 
     await expect(manager.gitRepositoryAction(agentId, "push", "unconfigured"))
       .rejects.toThrow("not configured for this agent");

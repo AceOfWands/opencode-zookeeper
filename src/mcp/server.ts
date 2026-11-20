@@ -79,9 +79,9 @@ export function registerAgentMcpServer(
       });
     }
     if (capabilities.git.checkout) {
-      registerGitTool("checkout", "Checkout branch", "Switch a configured repository to an existing local branch.", {
+      registerGitTool("checkout", "Checkout branch", "Switch a configured repository to a local branch or fetch and create a branch from origin.", {
         repository: z.string().min(1).max(512).describe("Exact configured repository destination inside /workspace."),
-        branch: z.string().min(1).max(255).describe("Existing local branch name.")
+        branch: z.string().min(1).max(255).describe("Local or remote branch name.")
       });
     }
 
