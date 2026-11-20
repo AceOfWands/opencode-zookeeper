@@ -72,6 +72,52 @@ afterEach(() => {
 });
 
 describe("Telegram private topics", () => {
+  it("posts question and permission choices as inline Telegram buttons", async () => {
+    const { gateway, callbacks, fetchMock } = setup();
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({
+      ok: true, result: { message_id: 501 }
+    })));
+    callbacks.getPendingByThread.mockReturnValue({
+      agentId: "agent-7", questionId: "question-1", sessionId: "session",
+      channelId: "7", threadTs: "501"
+    });
+    callbacks.getPendingPermissionByThread.mockReturnValue({
+      agentId: "agent-7", permissionId: "permission-1", sessionId: "session",
+      channelId: "7", threadTs: "502", permission: "write", patterns: ["x"],
+      always: ["x"], metadata: {}, status: "pending"
+    });
+    await expect(gateway.postQuestion("7", "Agent", {
+      id: "question-1", sessionID: "session",
+      questions: [{ question: "Continue?", options: [{ label: "Yes" }, { label: "No" }], custom: true }]
+    })).resolves.toBe("501");
+    await expect(gateway.postPermission("7", "Agent", {
+      id: "permission-1", sessionID: "session", permission: "write",
+      patterns: ["x"], always: ["x"], metadata: {}
+    })).resolves.toBe("501");
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "q-option", from: { id: 123, is_bot: false },
+        message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "aq:1:0:0"
+      }
+    } as never);
+    await gateway.handleUpdate({
+      update_id: 3,
+      callback_query: {
+        id: "p-choice", from: { id: 123, is_bot: false },
+        message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "ap:2:always"
+      }
+    } as never);
+    expect(callbacks.submitAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ questionId: "question-1" }), "123", "Yes"
+    );
+    expect(callbacks.submitPermissionReply).toHaveBeenCalledWith(
+      expect.objectContaining({ permissionId: "permission-1" }), "123", "always"
+    );
+  });
+
   it("shows slash commands and an inline main menu", async () => {
     const { gateway, fetchMock } = setup();
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {

@@ -77,6 +77,12 @@ export class TelegramGateway {
   private controller?: AbortController;
   private polling?: Promise<void>;
   private readonly promptQueues = new Map<string, Promise<void>>();
+  private nextInlineWidgetId = 1;
+  private readonly questionWidgets = new Map<number, {
+    request: OpenCodeQuestionRequest;
+    selections: string[][];
+  }>();
+  private readonly permissionWidgets = new Map<number, OpenCodePermissionRequest>();
   private creationWizard?: {
     step: "identity" | "name" | "confirm";
     identities: Array<{ id: string; name: string }>;
@@ -207,6 +213,25 @@ export class TelegramGateway {
     return firstId;
   }
 
+  private async sendWithKeyboard(
+    topicId: string,
+    text: string,
+    keyboard: Array<Array<{ text: string; callback_data: string }>>,
+    replyTo?: number
+  ): Promise<number> {
+    const message = await this.api<{ message_id: number }>("sendMessage", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      message_thread_id: Number(topicId),
+      text: text.slice(0, MAX_MESSAGE_LENGTH),
+      ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {}),
+      reply_markup: { inline_keyboard: keyboard }
+    });
+    if (!Number.isSafeInteger(message.message_id) || message.message_id <= 0) {
+      throw new Error("Telegram did not return a valid message ID");
+    }
+    return message.message_id;
+  }
+
   async postMessage(topicId: string, text: string): Promise<void> {
     await this.send(topicId, text);
   }
@@ -234,7 +259,39 @@ export class TelegramGateway {
     });
     lines.push(request.questions.length > 1 ? "Reply with one answer per line, in question order." : "Reply with an option label or number, or a custom answer if allowed.");
     const text = lines.join("\n");
-    return this.postInteractionMessage(topicId, text);
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      const messageId = await this.postInteractionMessage(topicId, text);
+      return messageId;
+    }
+
+    const widgetId = this.nextInlineWidgetId++;
+    this.questionWidgets.set(widgetId, {
+      request,
+      selections: request.questions.map(() => [])
+    });
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+    request.questions.forEach((question, questionIndex) => {
+      question.options.forEach((option, optionIndex) => {
+        keyboard.push([{
+          text: `${question.header ? `${question.header}: ` : ""}${option.label}`.slice(0, 64),
+          callback_data: `aq:${widgetId}:${questionIndex}:${optionIndex}`
+        }]);
+      });
+      if (question.custom) {
+        keyboard.push([{
+          text: "Enter custom answer",
+          callback_data: `acustom:${widgetId}:${questionIndex}`
+        }]);
+      }
+    });
+    if (request.questions.length > 1 || request.questions.some(question => question.multiple)) {
+      keyboard.push([{
+        text: "Done",
+        callback_data: `adone:${widgetId}`
+      }]);
+    }
+    const messageId = await this.sendWithKeyboard(topicId, text, keyboard);
+    return String(messageId);
   }
 
   async postPermission(topicId: string, displayName: string, request: OpenCodePermissionRequest): Promise<string> {
@@ -247,7 +304,24 @@ export class TelegramGateway {
       ...(Object.keys(request.metadata).length ? ["", `Metadata: ${JSON.stringify(request.metadata)}`] : [])
     ];
     const text = lines.join("\n");
-    return this.postInteractionMessage(topicId, text);
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      return this.postInteractionMessage(topicId, text);
+    }
+    const widgetId = this.nextInlineWidgetId++;
+    this.permissionWidgets.set(widgetId, request);
+    const choices: Array<{ text: string; callback_data: string }> = [
+      { text: "Allow once", callback_data: `ap:${widgetId}:once` },
+      { text: "Deny", callback_data: `ap:${widgetId}:reject` }
+    ];
+    if (request.always.length > 0) {
+      choices.push({ text: "Always allow", callback_data: `ap:${widgetId}:always` });
+    }
+    const messageId = await this.sendWithKeyboard(
+      topicId,
+      text,
+      [choices],
+    );
+    return String(messageId);
   }
 
   private async postInteractionMessage(topicId: string, text: string): Promise<string> {
@@ -306,6 +380,11 @@ export class TelegramGateway {
       const question = replyId ? this.callbacks.getPendingByThread(topicId, replyId) : undefined;
       if (question) {
         await this.callbacks.submitAnswer(question, String(message.from.id), input);
+        for (const [widgetId, widget] of this.questionWidgets) {
+          if (widget.request.id === question.questionId) {
+            this.questionWidgets.delete(widgetId);
+          }
+        }
         try {
           await this.send(topicId, "Answer sent. The agent is continuing.", message.reply_to_message?.message_id);
         } catch (error) {
@@ -324,6 +403,9 @@ export class TelegramGateway {
           return;
         }
         await this.callbacks.submitPermissionReply(permission, String(message.from.id), reply);
+        for (const [widgetId, request] of this.permissionWidgets) {
+          if (request.id === permission.permissionId) this.permissionWidgets.delete(widgetId);
+        }
         try {
           await this.send(topicId, "Permission decision sent. The agent is continuing.", message.reply_to_message?.message_id);
         } catch (error) {
@@ -455,6 +537,155 @@ export class TelegramGateway {
     });
   }
 
+    private async handleQuestionOptionCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+      const parts = callback.data?.split(":") ?? [];
+      const widgetId = Number(parts[1]);
+      const questionIndex = Number(parts[2]);
+      const optionIndex = Number(parts[3]);
+      const widget = this.questionWidgets.get(widgetId);
+      if (!widget || !Number.isSafeInteger(questionIndex) || !Number.isSafeInteger(optionIndex)) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question expired.", show_alert: true });
+        return;
+      }
+      const question = widget.request.questions[questionIndex];
+      const option = question?.options[optionIndex];
+      if (!option) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The selected option is no longer available.", show_alert: true });
+        return;
+      }
+      const messageId = callback.message?.message_id;
+      if (!messageId) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The question message is unavailable.", show_alert: true });
+        return;
+      }
+      const pending = this.callbacks.getPendingByThread(topicId, String(messageId));
+      if (!pending) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question is no longer pending.", show_alert: true });
+        return;
+      }
+      const selections = widget.selections[questionIndex] ?? [];
+      if (question.multiple) {
+        const selectedIndex = selections.indexOf(option.label);
+        if (selectedIndex >= 0) selections.splice(selectedIndex, 1);
+        else selections.push(option.label);
+        widget.selections[questionIndex] = selections;
+        await this.api("answerCallbackQuery", {
+          callback_query_id: callback.id,
+          text: selections.length ? `Selected: ${selections.join("; ")}` : "Selection cleared"
+        });
+        return;
+      }
+      widget.selections[questionIndex] = [option.label];
+      const canSubmitDirect = widget.request.questions.length === 1 && !question.multiple;
+      if (!canSubmitDirect) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: `Selected: ${option.label}` });
+        return;
+      }
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting answer..." });
+      try {
+        await this.callbacks.submitAnswer(pending, String(callback.from.id), option.label);
+        this.questionWidgets.delete(widgetId);
+        await this.send(topicId, "Answer sent. The agent is continuing.", messageId);
+      } catch (error) {
+        logger.error({ err: error, topicId, questionId: pending.questionId }, "Telegram inline question reply failed");
+        await this.send(topicId, "I could not submit that answer. The question remains pending.");
+      }
+    }
+
+    private async handleQuestionCustomCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+      const parts = callback.data?.split(":") ?? [];
+      const widgetId = Number(parts[1]);
+      const questionIndex = Number(parts[2]);
+      const widget = this.questionWidgets.get(widgetId);
+      if (!widget || !Number.isSafeInteger(questionIndex) || !widget.request.questions[questionIndex]?.custom) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question expired.", show_alert: true });
+        return;
+      }
+      const messageId = callback.message?.message_id;
+      if (!messageId) return;
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
+      await this.send(topicId, "Reply to this message with your custom answer.", messageId);
+    }
+
+    private async handleQuestionDoneCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+      const widgetId = Number(callback.data?.slice("adone:".length));
+      const widget = this.questionWidgets.get(widgetId);
+      if (!widget) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question expired.", show_alert: true });
+        return;
+      }
+      const incomplete = widget.request.questions.findIndex((question, index) =>
+        !question.custom && (widget.selections[index]?.length ?? 0) === 0
+      );
+      if (incomplete >= 0) {
+        await this.api("answerCallbackQuery", {
+          callback_query_id: callback.id,
+          text: `Choose an answer for question ${incomplete + 1}.`,
+          show_alert: true
+        });
+        return;
+      }
+      const messageId = callback.message?.message_id;
+      if (!messageId) return;
+      const pending = this.callbacks.getPendingByThread(topicId, String(messageId));
+      if (!pending) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question is no longer pending.", show_alert: true });
+        return;
+      }
+      const answers = widget.selections.map((selections, index) =>
+        selections.length ? selections.join("; ") : "custom"
+      );
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting answers..." });
+      try {
+        await this.callbacks.submitAnswer(pending, String(callback.from.id), answers.join("\n"));
+        this.questionWidgets.delete(widgetId);
+        await this.send(topicId, "Answers sent. The agent is continuing.", messageId);
+      } catch (error) {
+        logger.error({ err: error, topicId, questionId: pending.questionId }, "Telegram inline multi-question reply failed");
+        await this.send(topicId, "I could not submit those answers. The question remains pending.");
+      }
+    }
+
+    private async handlePermissionCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+      const parts = callback.data?.split(":") ?? [];
+      const widgetId = Number(parts[1]);
+      const decision = parts[2];
+      const request = this.permissionWidgets.get(widgetId);
+      if (!request) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This permission request expired.", show_alert: true });
+        return;
+      }
+      const reply: OpenCodePermissionReply | undefined =
+        decision === "once" ? "once"
+        : decision === "reject" ? "reject"
+        : decision === "always" && request.always.length > 0 ? "always"
+        : undefined;
+      if (!reply) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid permission choice.", show_alert: true });
+        return;
+      }
+      const messageId = callback.message?.message_id;
+      if (!messageId) return;
+      const pending = this.callbacks.getPendingPermissionByThread(topicId, String(messageId));
+      if (!pending) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This permission request is no longer pending.", show_alert: true });
+        return;
+      }
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting decision..." });
+      try {
+        await this.callbacks.submitPermissionReply(pending, String(callback.from.id), reply);
+        this.permissionWidgets.delete(widgetId);
+        const confirmation = reply === "reject"
+          ? "Permission denied."
+          : reply === "always"
+            ? "Permission granted for the persistent scope."
+            : "Permission granted for this request.";
+        await this.send(topicId, confirmation, messageId);
+      } catch (error) {
+        logger.error({ err: error, topicId, permissionId: pending.permissionId }, "Telegram inline permission reply failed");
+        await this.send(topicId, "I could not submit that permission decision. The request remains pending.");
+      }
+    }
   private async handleCallbackQuery(callback: TelegramCallbackQuery): Promise<void> {
     if (String(callback.from.id) !== config.TELEGRAM_OWNER_USER_ID
       || callback.message?.chat.id !== Number(config.TELEGRAM_OWNER_USER_ID)) {
@@ -462,6 +693,25 @@ export class TelegramGateway {
       return;
     }
     const data = callback.data;
+    const topicId = callback.message?.message_thread_id === undefined
+      ? undefined
+      : String(callback.message.message_thread_id);
+    if (topicId && data?.startsWith("aq:")) {
+      await this.handleQuestionOptionCallback(callback, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("acustom:")) {
+      await this.handleQuestionCustomCallback(callback, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("adone:")) {
+      await this.handleQuestionDoneCallback(callback, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("ap:")) {
+      await this.handlePermissionCallback(callback, topicId);
+      return;
+    }
     if (data === "menu_create") {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id });
       await this.startCreationWizard();
