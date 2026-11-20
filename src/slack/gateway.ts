@@ -77,7 +77,7 @@ export class SlackGateway {
   constructor(
     private readonly registry: AgentRegistry,
     private readonly catalog: IdentityCatalog,
-    private readonly onMessage: (instanceId: string, text: string, channelId: string) => Promise<void>,
+    private readonly onMessage: (instanceId: string, text: string, channelId: string, threadTs?: string) => Promise<void>,
     private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>,
     private readonly onChannelArchived: (channelId: string) => Promise<void>,
     private readonly onChannelDeleted: (channelId: string) => Promise<void>,
@@ -386,7 +386,12 @@ export class SlackGateway {
         }
       }
       try {
-        await this.onMessage(instance.id, messageText, msg.channel);
+        const threadTs = msg.thread_ts ?? (msg as typeof msg & { ts?: string }).ts;
+        if (threadTs) {
+          await this.onMessage(instance.id, messageText, msg.channel, threadTs);
+        } else {
+          await this.onMessage(instance.id, messageText, msg.channel);
+        }
       } catch (error) {
         logger.error({ err: error, instanceId: instance.id }, "Slack message handling failed");
         await say({ text: "I could not process that message. Please try again." });

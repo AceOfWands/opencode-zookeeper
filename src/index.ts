@@ -27,9 +27,8 @@ try {
 const registry = new AgentRegistry();
 const runtime = new DockerRuntime();
 let manager!: AgentManager;
-const slack = new SlackGateway(registry, catalog, async (instanceId, text, channelId) => {
-  const response = await manager.sendMessage(instanceId, text);
-  await slack.postMessage(channelId, response);
+const slack = new SlackGateway(registry, catalog, async (instanceId, text, channelId, threadTs) => {
+  await manager.sendMessage(instanceId, text, threadTs);
 }, (identityId, displayName) => manager.create(identityId, displayName),
 channelId => manager.stopByChannel(channelId),
 channelId => manager.destroyByChannel(channelId), {

@@ -54,3 +54,23 @@ it("uses the provider and OAuth endpoints with the selected auth method", async 
     vi.unstubAllGlobals();
   }
 });
+
+it("submits prompts asynchronously without waiting for the generated response", async () => {
+  const fetchMock = vi.fn(async (_input: unknown, _init?: unknown) =>
+    new Response(null, { status: 204 })
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await client.promptAsync("session-1", "Analyze this repository");
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/session/session-1/prompt_async");
+    expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))).toEqual({
+      parts: [{ type: "text", text: "Analyze this repository" }]
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

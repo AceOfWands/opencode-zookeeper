@@ -74,8 +74,8 @@ export class AgentManager {
     await this.interactions.completeProviderOAuth(instanceId, providerId, code);
   }
 
-  async sendMessage(id: string, text: string): Promise<string> {
-    return this.interactions.sendMessage(id, text);
+  async sendMessage(id: string, text: string, slackThreadTs?: string): Promise<string> {
+    return this.interactions.sendMessage(id, text, slackThreadTs);
   }
 
   getPendingQuestion(channelId: string, threadTs: string): PendingAgentQuestion | undefined {

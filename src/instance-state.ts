@@ -6,6 +6,7 @@ export interface InstanceState {
   identityFingerprint: string;
   lastAutonomyAt?: number;
   lastInteractionAt?: number;
+  pendingSlackThreadTs?: string;
 }
 
 const updateQueues = new Map<string, Promise<void>>();

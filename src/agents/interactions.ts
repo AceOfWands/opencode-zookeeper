@@ -65,6 +65,7 @@ export class AgentInteractionService {
           if (signal.aborted) return;
           if (event.type === "question.asked") await this.handleQuestionEvent(id, sessionId, event.properties);
           if (event.type === "permission.asked") await this.handlePermissionEvent(id, sessionId, event.properties);
+          if (event.type === "session.idle") await this.handleSessionIdle(id, sessionId, client, event.properties);
         }
         if (!signal.aborted) logger.warn({ instanceId: id }, "OpenCode event stream ended; reconnecting");
       } catch (error) {
@@ -109,6 +110,40 @@ export class AgentInteractionService {
         "Received an OpenCode permission request");
     }
     await this.deliverUndeliveredPermissions(id);
+  }
+
+  private async handleSessionIdle(
+    id: string,
+    sessionId: string,
+    client: OpenCodeClient,
+    properties: Record<string, unknown>
+  ): Promise<void> {
+    if (properties.sessionID !== sessionId) return;
+    const statePath = this.stateFile(id);
+    const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+    if (!state.pendingSlackThreadTs) return;
+
+    const threadTs = state.pendingSlackThreadTs;
+    await updateInstanceState<InstanceState>(
+      statePath,
+      current => { current.pendingSlackThreadTs = undefined; },
+      state
+    );
+
+    const messages = await client.messages(sessionId);
+    const response = [...messages].reverse()
+      .find(message => message.info?.role === "assistant");
+    const text = response ? OpenCodeClient.extractText(response) : "";
+    if (!text) return;
+
+    const instance = this.registry.get(id);
+    if (!instance?.slackChannelId) return;
+    await this.slack.postMessage(instance.slackChannelId, text, threadTs);
+    await updateInstanceState<InstanceState>(
+      statePath,
+      current => { current.lastInteractionAt = Date.now(); },
+      state
+    );
   }
 
   private async deliverUndeliveredQuestions(id: string): Promise<void> {
@@ -220,7 +255,7 @@ export class AgentInteractionService {
     });
   }
 
-  async sendMessage(id: string, text: string): Promise<string> {
+  async sendMessage(id: string, text: string, slackThreadTs?: string): Promise<string> {
     this.activity.begin(id);
     try {
       const idleStop = this.activity.getIdleStop(id);
@@ -246,6 +281,26 @@ export class AgentInteractionService {
       };
       await saveInteractionTime();
       const client = new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id));
+      if (slackThreadTs) {
+        await updateInstanceState<InstanceState>(
+          statePath,
+          current => { current.pendingSlackThreadTs = slackThreadTs; },
+          state
+        );
+        try {
+          await client.promptAsync(state.sessionId, text);
+        } catch (error) {
+          await updateInstanceState<InstanceState>(
+            statePath,
+            current => { current.pendingSlackThreadTs = undefined; },
+            state
+          );
+          throw error;
+        }
+        await saveInteractionTime();
+        return "";
+      }
+
       const message = await client.prompt(state.sessionId, text);
       await saveInteractionTime();
       return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
