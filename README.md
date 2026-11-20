@@ -162,6 +162,8 @@ The web console at `/` shows agent runtime statuses and keeps them up to date ov
 
 Incoming messages in the owner's mapped private-chat topics are routed to the corresponding OpenCode session. Bot messages and message edits are ignored. Outgoing responses are posted in the same topic. Each topic maps to one agent instance; agents do not communicate with one another. Voice and audio files are transcribed when the transcription API is configured; Telegram's hosted Bot API limits downloads to 20 MB.
 
+When the owner deletes an agent topic manually, Telegram sends a `forum_topic_deleted` update. The orchestrator removes that agent's container, workspace and registry record without trying to delete the topic again. The update must be included by Telegram's polling configuration; the orchestrator requests it with the other supported update types.
+
 OpenCode `question.asked` events are posted to the agent's topic with inline choice buttons. Tap an option to submit it; for multiple selections use the buttons, then tap Done. If an identity allows a custom answer, use Enter custom answer and reply to the question message. For text replies, listed choices can still be sent by label or number. For multiple questions, send one answer per line, and separate multiple selections with semicolons. The orchestrator submits these answers to the pending OpenCode question rather than treating them as a new prompt.
 
 OpenCode `permission.asked` events are posted with the requested action, resource patterns, request metadata and inline buttons for Allow once, Deny and, when available, Always allow. Text replies with `allow once`, `deny` or `always allow` remain supported. Long questions and permissions are split across messages; reply to the final message.

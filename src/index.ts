@@ -37,7 +37,8 @@ const telegram = new TelegramGateway(registry, catalog, async (instanceId, text)
   submitPermissionReply: (permission, userId, reply) => manager.replyToPermission(permission, userId, reply),
   listProviderAuth: instanceId => manager.listProviderAuth(instanceId),
   authorizeProviderOAuth: (instanceId, providerId) => manager.authorizeProviderOAuth(instanceId, providerId),
-  completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code)
+  completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code),
+  onTopicDeleted: topicId => manager.destroyByTopic(topicId)
 });
 manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, telegram, environmentSecrets);
 
