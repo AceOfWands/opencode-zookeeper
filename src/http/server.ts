@@ -227,7 +227,7 @@ export function buildHttpServer(
     return instance ?? reply.code(404).send({ error: "Agent not found" });
   });
   app.post("/api/agents", async (request, reply) => {
-    const schema = z.object({ identityId: z.string(), displayName: z.string().min(1).max(60) });
+    const schema = z.object({ identityId: z.string(), displayName: z.string().trim().min(1).max(60) });
     const parsed = schema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.message });
     try { return reply.code(201).send(await manager.create(parsed.data.identityId, parsed.data.displayName)); }

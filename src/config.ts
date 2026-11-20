@@ -29,11 +29,11 @@ const EnvSchema = z.object({
   AUTONOMY_TICK_MS: z.coerce.number().int().positive().default(60_000),
   AUTONOMY_ENABLED: z.string().default("true"),
   AGENT_IDLE_TIMEOUT_SECONDS: z.coerce.number().int().nonnegative().max(2_592_000).default(1_800),
-  SLACK_BOT_TOKEN: z.string().optional(),
-  SLACK_APP_TOKEN: z.string().optional(),
-  SLACK_SIGNING_SECRET: z.string().optional(),
-  SLACK_OWNER_USER_ID: z.string().optional(),
-  SLACK_CHANNEL_PREFIX: z.string().default("agent"),
+  TELEGRAM_BOT_TOKEN: optionalEnvString,
+  TELEGRAM_OWNER_USER_ID: z.preprocess(
+    value => typeof value === "string" && value.trim() === "" ? undefined : value,
+    z.string().regex(/^[1-9]\d*$/).optional()
+  ),
   TRANSCRIPTION_API_KEY: optionalEnvString,
   TRANSCRIPTION_API_BASE_URL: z.preprocess(
     value => typeof value === "string" && value.trim() === "" ? undefined : value,
@@ -50,6 +50,9 @@ if (!parsed.success) {
 }
 if (Boolean(parsed.data.TRANSCRIPTION_API_KEY) !== Boolean(parsed.data.TRANSCRIPTION_API_BASE_URL)) {
   throw new Error("TRANSCRIPTION_API_KEY and TRANSCRIPTION_API_BASE_URL must be configured together");
+}
+if (Boolean(parsed.data.TELEGRAM_BOT_TOKEN) !== Boolean(parsed.data.TELEGRAM_OWNER_USER_ID)) {
+  throw new Error("TELEGRAM_BOT_TOKEN and TELEGRAM_OWNER_USER_ID must be configured together");
 }
 
 function readAdminSecretFile(file: string): string {
@@ -84,6 +87,6 @@ export const config = {
   sshSecretsDir: path.resolve(parsed.data.SSH_SECRETS_DIR)
 };
 
-export function slackConfigured(): boolean {
-  return Boolean(config.SLACK_BOT_TOKEN && config.SLACK_APP_TOKEN && config.SLACK_OWNER_USER_ID);
+export function telegramConfigured(): boolean {
+  return Boolean(config.TELEGRAM_BOT_TOKEN && config.TELEGRAM_OWNER_USER_ID);
 }

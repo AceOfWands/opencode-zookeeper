@@ -11,7 +11,7 @@ import {
   type OpenCodeProvider
 } from "../opencode/client.js";
 import { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
-import type { SlackGateway } from "../slack/gateway.js";
+import type { TelegramGateway } from "../telegram/gateway.js";
 import {
   AgentWorkspaceService,
   type AgentToolCapabilities,
@@ -34,14 +34,14 @@ export class AgentManager {
     private readonly provisioner: IdentityProvisioner,
     private readonly runtime: ContainerRuntime,
     private readonly registry: AgentRegistry,
-    private readonly slack: SlackGateway,
+    private readonly telegram: TelegramGateway,
     private readonly environmentSecrets: IdentityEnvironmentSecrets
   ) {
-    this.workspace = new AgentWorkspaceService(runtime, registry, slack, environmentSecrets);
+    this.workspace = new AgentWorkspaceService(runtime, registry, telegram, environmentSecrets);
     let lifecycle!: AgentLifecycleService;
     this.interactions = new AgentInteractionService(
       registry,
-      slack,
+      telegram,
       this.activity,
       id => lifecycle.ensureRunning(id)
     );
@@ -50,7 +50,7 @@ export class AgentManager {
       provisioner,
       runtime,
       registry,
-      slack,
+      telegram,
       environmentSecrets,
       this.activity,
       this.interactions
@@ -74,8 +74,8 @@ export class AgentManager {
     await this.interactions.completeProviderOAuth(instanceId, providerId, code);
   }
 
-  async sendMessage(id: string, text: string, slackThreadTs?: string): Promise<string> {
-    return this.interactions.sendMessage(id, text, slackThreadTs);
+  async sendMessage(id: string, text: string): Promise<string> {
+    return this.interactions.sendMessage(id, text);
   }
 
   getPendingQuestion(channelId: string, threadTs: string): PendingAgentQuestion | undefined {
@@ -102,12 +102,8 @@ export class AgentManager {
     await this.lifecycle.stop(id);
   }
 
-  async stopByChannel(channelId: string): Promise<void> {
-    await this.lifecycle.stopByChannel(channelId);
-  }
-
-  async sendSlackFile(id: string, requestedPath: string, comment?: string): Promise<void> {
-    await this.workspace.sendSlackFile(id, requestedPath, comment);
+  async sendTelegramFile(id: string, requestedPath: string, comment?: string): Promise<void> {
+    await this.workspace.sendTelegramFile(id, requestedPath, comment);
   }
 
   async toolCapabilities(id: string): Promise<AgentToolCapabilities> {
@@ -139,12 +135,8 @@ export class AgentManager {
     await this.lifecycle.restart(id);
   }
 
-  async destroy(id: string, archiveChannel = true): Promise<void> {
-    await this.lifecycle.destroy(id, archiveChannel);
-  }
-
-  async destroyByChannel(channelId: string): Promise<void> {
-    await this.lifecycle.destroyByChannel(channelId);
+  async destroy(id: string): Promise<void> {
+    await this.lifecycle.destroy(id);
   }
 
   async recover(): Promise<void> {

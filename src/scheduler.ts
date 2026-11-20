@@ -2,7 +2,7 @@ import { config } from "./config.js";
 import { logger } from "./logger.js";
 import type { AgentManager } from "./agents/manager.js";
 import type { AgentRegistry } from "./agents/registry.js";
-import type { SlackGateway } from "./slack/gateway.js";
+import type { TelegramGateway } from "./telegram/gateway.js";
 import { OpenCodeClient } from "./opencode/client.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -15,7 +15,7 @@ export class AgentScheduler {
   constructor(
     private readonly manager: Pick<AgentManager, "isProcessingInteraction" | "stopForIdle" | "ensureRunning">,
     private readonly registry: Pick<AgentRegistry, "list" | "get" | "getOpenCodePassword">,
-    private readonly slack: Pick<SlackGateway, "postMessage">
+    private readonly telegram: Pick<TelegramGateway, "postMessage">
   ) {}
 
   start(): void {
@@ -50,7 +50,7 @@ export class AgentScheduler {
             logger.warn({ err: error, instanceId: instance.id }, "Could not read agent identity snapshot for autonomy");
           }
         }
-        const autonomyDue = Boolean(autonomy?.enabled && state.sessionId
+        const autonomyDue = Boolean(instance.telegramTopicId && autonomy?.enabled && state.sessionId
           && Date.now() - (state.lastAutonomyAt ?? 0) >= (autonomy.interval_seconds ?? 900) * 1000);
         if (autonomyDue) {
           this.busy.add(instance.id);
@@ -75,9 +75,9 @@ export class AgentScheduler {
               state => { state.lastInteractionAt = Date.now(); },
               currentState
             );
-            if (text.startsWith("PROACTIVE:") && active.slackChannelId) {
+            if (text.startsWith("PROACTIVE:") && active.telegramTopicId) {
               const proactive = text.slice("PROACTIVE:".length).trim();
-              if (proactive) await this.slack.postMessage(active.slackChannelId, proactive);
+              if (proactive) await this.telegram.postMessage(active.telegramTopicId, proactive);
             }
           } finally {
             this.busy.delete(instance.id);

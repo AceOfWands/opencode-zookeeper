@@ -21,7 +21,6 @@
   "dependencies": {
     "@fastify/static": "^10.1.10",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@slack/bolt": "^4.2.1",
     "better-sqlite3": "^12.2.0",
     "dockerode": "^4.0.7",
     "fastify": "^5.5.0",

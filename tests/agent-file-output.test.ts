@@ -14,7 +14,7 @@ afterEach(async () => {
   tempRoot = undefined;
 });
 
-describe("agent Slack file output", () => {
+describe("agent Telegram file output", () => {
   it("uploads only files contained in the enabled agent workspace", async () => {
     tempRoot = await mkdtemp(path.join(os.tmpdir(), "agent-file-output-"));
     config.instanceRoot = tempRoot;
@@ -29,7 +29,7 @@ describe("agent Slack file output", () => {
 
     const uploadFile = vi.fn().mockResolvedValue(undefined);
     const registry = {
-      get: vi.fn().mockReturnValue({ id: agentId, status: "running", slackChannelId: "C-agent" })
+      get: vi.fn().mockReturnValue({ id: agentId, status: "running", telegramTopicId: "123" })
     };
     const manager = new AgentManager(
       {} as never,
@@ -40,14 +40,14 @@ describe("agent Slack file output", () => {
       {} as never
     );
 
-    await manager.sendSlackFile(agentId, "/workspace/report.txt", "Done");
-    expect(uploadFile).toHaveBeenCalledWith("C-agent", "report.txt", Buffer.from("hello"), "Done");
-    await expect(manager.sendSlackFile(agentId, "../identity-snapshot.json")).rejects.toThrow("inside /workspace");
+    await manager.sendTelegramFile(agentId, "/workspace/report.txt", "Done");
+    expect(uploadFile).toHaveBeenCalledWith("123", "report.txt", Buffer.from("hello"), "Done");
+    await expect(manager.sendTelegramFile(agentId, "../identity-snapshot.json")).rejects.toThrow("inside /workspace");
     expect(uploadFile).toHaveBeenCalledTimes(1);
     expect(await readFile(path.join(workspace, "report.txt"), "utf8")).toBe("hello");
   });
 
-  it("rejects symbolic links as Slack file output", async () => {
+  it("rejects symbolic links as Telegram file output", async () => {
     tempRoot = await mkdtemp(path.join(os.tmpdir(), "agent-file-output-link-"));
     config.instanceRoot = tempRoot;
     const agentId = "550e8400-e29b-41d4-a716-446655440001";
@@ -62,7 +62,7 @@ describe("agent Slack file output", () => {
 
     const uploadFile = vi.fn().mockResolvedValue(undefined);
     const registry = {
-      get: vi.fn().mockReturnValue({ id: agentId, status: "running", slackChannelId: "C-agent" })
+      get: vi.fn().mockReturnValue({ id: agentId, status: "running", telegramTopicId: "123" })
     };
     const manager = new AgentManager(
       {} as never,
@@ -73,7 +73,7 @@ describe("agent Slack file output", () => {
       {} as never
     );
 
-    await expect(manager.sendSlackFile(agentId, "/workspace/report.txt")).rejects.toThrow();
+    await expect(manager.sendTelegramFile(agentId, "/workspace/report.txt")).rejects.toThrow();
     expect(uploadFile).not.toHaveBeenCalled();
   });
 });

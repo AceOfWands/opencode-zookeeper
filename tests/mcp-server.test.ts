@@ -13,15 +13,15 @@ afterEach(async () => {
 });
 
 describe("agent MCP server", () => {
-  it("authenticates with the agent ID and exposes its Slack file tool", async () => {
-    const sendSlackFile = vi.fn().mockResolvedValue(undefined);
+  it("authenticates with the agent ID and exposes its Telegram file tool", async () => {
+    const sendTelegramFile = vi.fn().mockResolvedValue(undefined);
     const gitRepositoryAction = vi.fn().mockResolvedValue("Git checkout completed.");
     const registry = {
       get: vi.fn((id: string) => id === agentId ? { id, status: "running" } : undefined)
     };
     app = Fastify();
     registerAgentMcpServer(app, {
-      sendSlackFile,
+      sendTelegramFile,
       gitRepositoryAction,
       toolCapabilities: vi.fn().mockResolvedValue({
         files: true,
@@ -50,7 +50,7 @@ describe("agent MCP server", () => {
         arguments: { path: "reports/result.txt", comment: "Done" }
       });
       expect(result.isError).not.toBe(true);
-      expect(sendSlackFile).toHaveBeenCalledWith(agentId, "reports/result.txt", "Done");
+      expect(sendTelegramFile).toHaveBeenCalledWith(agentId, "reports/result.txt", "Done");
       await client.callTool({
         name: "zookeeper-git-checkout",
         arguments: { repository: "service", branch: "feature/fix" }
@@ -69,7 +69,7 @@ describe("agent MCP server", () => {
   it("rejects unknown agent IDs before serving MCP requests", async () => {
     const registry = { get: vi.fn().mockReturnValue(undefined) };
     app = Fastify();
-    registerAgentMcpServer(app, { sendSlackFile: vi.fn() } as never, registry as never);
+    registerAgentMcpServer(app, { sendTelegramFile: vi.fn() } as never, registry as never);
     const response = await app.inject({
       method: "POST",
       url: "/mcp",

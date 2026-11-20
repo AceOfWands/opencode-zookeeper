@@ -3,7 +3,7 @@ import path from "node:path";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
 import type { AgentRegistry } from "./registry.js";
-import type { SlackGateway } from "../slack/gateway.js";
+import type { TelegramGateway } from "../telegram/gateway.js";
 import { AgentQuestionRegistry, type PendingAgentQuestion } from "./questions.js";
 import { AgentPermissionRegistry, type PendingAgentPermission } from "./permissions.js";
 import { parseQuestionAnswers } from "./question-answers.js";
@@ -25,7 +25,7 @@ export class AgentInteractionService {
 
   constructor(
     private readonly registry: AgentRegistry,
-    private readonly slack: SlackGateway,
+    private readonly telegram: TelegramGateway,
     private readonly activity: AgentActivityCoordinator,
     private readonly ensureRunning: (id: string) => Promise<void>
   ) {}
@@ -65,7 +65,6 @@ export class AgentInteractionService {
           if (signal.aborted) return;
           if (event.type === "question.asked") await this.handleQuestionEvent(id, sessionId, event.properties);
           if (event.type === "permission.asked") await this.handlePermissionEvent(id, sessionId, event.properties);
-          if (event.type === "session.idle") await this.handleSessionIdle(id, sessionId, client, event.properties);
         }
         if (!signal.aborted) logger.warn({ instanceId: id }, "OpenCode event stream ended; reconnecting");
       } catch (error) {
@@ -83,12 +82,12 @@ export class AgentInteractionService {
     }
     if (properties.sessionID !== sessionId) return;
     const instance = this.registry.get(id);
-    if (!instance?.slackChannelId) throw new Error("Cannot deliver an agent question without a Slack channel");
+    if (!instance?.telegramTopicId) throw new Error("Cannot deliver an agent question without a Telegram topic");
     const created = this.questions.create({
       agentId: id,
       questionId: properties.id,
       sessionId: properties.sessionID,
-      channelId: instance.slackChannelId,
+      channelId: instance.telegramTopicId,
       questions: properties.questions,
       status: "pending"
     });
@@ -103,8 +102,8 @@ export class AgentInteractionService {
     }
     if (properties.sessionID !== sessionId) return;
     const instance = this.registry.get(id);
-    if (!instance?.slackChannelId) throw new Error("Cannot deliver an agent permission without a Slack channel");
-    const created = this.permissions.create(id, instance.slackChannelId, properties);
+    if (!instance?.telegramTopicId) throw new Error("Cannot deliver an agent permission without a Telegram topic");
+    const created = this.permissions.create(id, instance.telegramTopicId, properties);
     if (created) {
       logger.info({ instanceId: id, permissionId: properties.id, permission: properties.permission },
         "Received an OpenCode permission request");
@@ -112,68 +111,35 @@ export class AgentInteractionService {
     await this.deliverUndeliveredPermissions(id);
   }
 
-  private async handleSessionIdle(
-    id: string,
-    sessionId: string,
-    client: OpenCodeClient,
-    properties: Record<string, unknown>
-  ): Promise<void> {
-    if (properties.sessionID !== sessionId) return;
-    const statePath = this.stateFile(id);
-    const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
-    if (!state.pendingSlackThreadTs) return;
-
-    await updateInstanceState<InstanceState>(
-      statePath,
-      current => { current.pendingSlackThreadTs = undefined; },
-      state
-    );
-
-    const messages = await client.messages(sessionId);
-    const response = [...messages].reverse()
-      .find(message => message.info?.role === "assistant");
-    const text = response ? OpenCodeClient.extractText(response) : "";
-    if (!text) return;
-
-    const instance = this.registry.get(id);
-    if (!instance?.slackChannelId) return;
-    await this.slack.postMessage(instance.slackChannelId, text);
-    await updateInstanceState<InstanceState>(
-      statePath,
-      current => { current.lastInteractionAt = Date.now(); },
-      state
-    );
-  }
-
   private async deliverUndeliveredQuestions(id: string): Promise<void> {
     const instance = this.registry.get(id);
-    if (!instance?.slackChannelId) {
+    if (!instance?.telegramTopicId) {
       if (this.questions.listUndelivered(id).length > 0) {
-        throw new Error("Cannot deliver pending agent questions without a Slack channel");
+        throw new Error("Cannot deliver pending agent questions without a Telegram topic");
       }
       return;
     }
     for (const question of this.questions.listUndelivered(id)) {
-      const threadTs = await this.slack.postQuestion(instance.slackChannelId, instance.displayName, {
+      const threadTs = await this.telegram.postQuestion(instance.telegramTopicId, instance.displayName, {
         id: question.questionId,
         sessionID: question.sessionId,
         questions: question.questions
       });
       this.questions.setThreadTs(id, question.questionId, threadTs);
-      logger.info({ instanceId: id, questionId: question.questionId, threadTs }, "Posted agent question to Slack");
+      logger.info({ instanceId: id, questionId: question.questionId, threadTs }, "Posted agent question to Telegram");
     }
   }
 
   private async deliverUndeliveredPermissions(id: string): Promise<void> {
     const instance = this.registry.get(id);
-    if (!instance?.slackChannelId) {
+    if (!instance?.telegramTopicId) {
       if (this.permissions.listUndelivered(id).length > 0) {
-        throw new Error("Cannot deliver pending agent permissions without a Slack channel");
+        throw new Error("Cannot deliver pending agent permissions without a Telegram topic");
       }
       return;
     }
     for (const permission of this.permissions.listUndelivered(id)) {
-      const threadTs = await this.slack.postPermission(instance.slackChannelId, instance.displayName, {
+      const threadTs = await this.telegram.postPermission(instance.telegramTopicId, instance.displayName, {
         id: permission.permissionId,
         sessionID: permission.sessionId,
         permission: permission.permission,
@@ -188,7 +154,7 @@ export class AgentInteractionService {
         permissionId: permission.permissionId,
         permission: permission.permission,
         threadTs
-      }, "Posted agent permission request to Slack");
+      }, "Posted agent permission request to Telegram");
     }
   }
 
@@ -254,7 +220,7 @@ export class AgentInteractionService {
     });
   }
 
-  async sendMessage(id: string, text: string, _slackThreadTs?: string): Promise<string> {
+  async sendMessage(id: string, text: string): Promise<string> {
     this.activity.begin(id);
     try {
       const idleStop = this.activity.getIdleStop(id);
@@ -280,7 +246,6 @@ export class AgentInteractionService {
       };
       await saveInteractionTime();
       const client = new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id));
-      // Slack responses are always posted to the channel, never to a user-created thread.
       const message = await client.prompt(state.sessionId, text);
       await saveInteractionTime();
       return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
@@ -294,8 +259,8 @@ export class AgentInteractionService {
   }
 
   async replyToQuestion(question: PendingAgentQuestion, userId: string, text: string): Promise<void> {
-    if (userId !== config.SLACK_OWNER_USER_ID) throw new Error("Only the configured Slack owner can answer agent questions");
-    const instance = this.registry.getByChannel(question.channelId);
+    if (userId !== config.TELEGRAM_OWNER_USER_ID) throw new Error("Only the configured Telegram owner can answer agent questions");
+    const instance = this.registry.getByTopic(question.channelId);
     if (!instance || instance.id !== question.agentId) throw new Error("Agent question channel is no longer available");
     const claimed = this.questions.claim(question.agentId, question.questionId);
     if (!claimed || claimed.channelId !== question.channelId || claimed.sessionId !== question.sessionId) {
@@ -341,13 +306,13 @@ export class AgentInteractionService {
     userId: string,
     reply: OpenCodePermissionReply
   ): Promise<void> {
-    if (userId !== config.SLACK_OWNER_USER_ID) {
-      throw new Error("Only the configured Slack owner can answer agent permission requests");
+    if (userId !== config.TELEGRAM_OWNER_USER_ID) {
+      throw new Error("Only the configured Telegram owner can answer agent permission requests");
     }
     if (reply === "always" && permission.always.length === 0) {
       throw new Error("OpenCode did not provide a persistent permission scope");
     }
-    const instance = this.registry.getByChannel(permission.channelId);
+    const instance = this.registry.getByTopic(permission.channelId);
     if (!instance || instance.id !== permission.agentId) {
       throw new Error("Agent permission channel is no longer available");
     }

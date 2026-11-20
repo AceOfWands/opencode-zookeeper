@@ -40,7 +40,7 @@ describe("identity tool provisioning", () => {
 
     const enabled = await provisioner.prepare(baseIdentity, "agent-enabled");
     const enabledConfig = JSON.parse(await readFile(path.join(enabled.workspace, "opencode.json"), "utf8"));
-    expect(enabledConfig.mcp.servers["zookeeper-slack"]).toEqual({
+    expect(enabledConfig.mcp.servers["zookeeper-telegram"]).toEqual({
       type: "remote",
       url: config.AGENT_MCP_URL,
       oauth: false,
@@ -58,7 +58,7 @@ describe("identity tool provisioning", () => {
     };
     const gitEnabled = await provisioner.prepare(gitEnabledIdentity, "agent-git-enabled");
     const gitConfig = JSON.parse(await readFile(path.join(gitEnabled.workspace, "opencode.json"), "utf8"));
-    expect(gitConfig.mcp.servers["zookeeper-slack"]).toBeDefined();
+    expect(gitConfig.mcp.servers["zookeeper-telegram"]).toBeDefined();
     expect(await readFile(path.join(gitEnabled.workspace, "AGENTS.md"), "utf8"))
       .toContain("zookeeper-git-update");
 
@@ -71,7 +71,7 @@ describe("identity tool provisioning", () => {
     };
     const disabled = await provisioner.prepare(disabledIdentity, "agent-disabled");
     const disabledConfig = JSON.parse(await readFile(path.join(disabled.workspace, "opencode.json"), "utf8"));
-    expect(disabledConfig.mcp.servers["zookeeper-slack"]).toBeUndefined();
+    expect(disabledConfig.mcp.servers["zookeeper-telegram"]).toBeUndefined();
   });
 
   it("never persists an SSH passphrase in an identity snapshot", async () => {

@@ -70,7 +70,7 @@ export function IdentityEditor({
           </label>
           <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
             <input type="checkbox" checked={draft.outputFiles} onChange={event => setField("outputFiles", event.currentTarget.checked)} className="accent-indigo-500" />
-            <span><span className="block font-medium">Files</span><span className="mt-1 block text-xs text-slate-400">Allow the agent to upload workspace files to its Slack channel.</span></span>
+            <span><span className="block font-medium">Files</span><span className="mt-1 block text-xs text-slate-400">Allow the agent to upload workspace files to its Telegram topic.</span></span>
           </label>
           <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
             <input type="checkbox" checked={draft.gitUpdate} onChange={event => setField("gitUpdate", event.currentTarget.checked)} className="accent-indigo-500" />
@@ -230,14 +230,14 @@ export function IdentityEditor({
       </section>
 
       <section className={sectionClass}>
-        <div className="mb-4"><h2 className="font-semibold">Periodic check-ins</h2><p className="mt-1 text-sm text-slate-400">Let a running agent periodically decide whether it has a useful update to send to its Slack channel.</p></div>
+        <div className="mb-4"><h2 className="font-semibold">Periodic check-ins</h2><p className="mt-1 text-sm text-slate-400">Let a running agent periodically decide whether it has a useful update to send to its Telegram topic.</p></div>
         <label className="flex items-start gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
           <input type="checkbox" checked={draft.autonomyEnabled} onChange={event => setField("autonomyEnabled", event.currentTarget.checked)} className="mt-1 accent-indigo-500" />
           <span><span className="block font-medium">Enable periodic check-ins</span><span className="mt-1 block text-xs text-slate-400">If there is nothing useful to report, the agent stays silent. This setting also requires autonomy to be enabled on the server.</span></span>
         </label>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <label className="block text-sm">Minimum interval (seconds)<input type="number" min="1" value={draft.autonomyInterval} onChange={event => setField("autonomyInterval", event.currentTarget.value)} className={inputClass} placeholder="900" /><span className="mt-1 block text-xs text-slate-400">Minimum time between checks (900 seconds = 15 minutes). Checks may happen later depending on the server's polling interval.</span></label>
-          <label className="block text-sm">What should the agent check for?<textarea value={draft.initialPrompt} onChange={event => setField("initialPrompt", event.currentTarget.value)} className="field mt-2 min-h-20" placeholder="For example: Report important blockers, but skip routine updates." /><span className="mt-1 block text-xs text-slate-400">Describe what counts as a useful update. Updates are sent to the instance's Slack channel.</span></label>
+          <label className="block text-sm">What should the agent check for?<textarea value={draft.initialPrompt} onChange={event => setField("initialPrompt", event.currentTarget.value)} className="field mt-2 min-h-20" placeholder="For example: Report important blockers, but skip routine updates." /><span className="mt-1 block text-xs text-slate-400">Describe what counts as a useful update. Updates are sent to the instance's Telegram topic.</span></label>
         </div>
       </section>
 

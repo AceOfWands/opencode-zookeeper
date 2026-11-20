@@ -36,20 +36,41 @@ it("generates unique persistent passwords and migrates existing databases", asyn
       FOREIGN KEY(identity_id, identity_version) REFERENCES identities(id, version)
     );
     CREATE INDEX idx_instances_channel ON agent_instances(slack_channel_id);
+    CREATE TABLE agent_questions (
+      agent_id TEXT NOT NULL, question_id TEXT NOT NULL, session_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL, thread_ts TEXT, questions_json TEXT NOT NULL,
+      status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      PRIMARY KEY(agent_id, question_id),
+      FOREIGN KEY(agent_id) REFERENCES agent_instances(id) ON DELETE CASCADE
+    );
+    CREATE TABLE agent_permissions (
+      agent_id TEXT NOT NULL, permission_id TEXT NOT NULL, session_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL, thread_ts TEXT, permission TEXT NOT NULL,
+      patterns_json TEXT NOT NULL, always_json TEXT NOT NULL, metadata_json TEXT NOT NULL,
+      message TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      PRIMARY KEY(agent_id, permission_id),
+      FOREIGN KEY(agent_id) REFERENCES agent_instances(id) ON DELETE CASCADE
+    );
   `);
   legacyDb.prepare(`INSERT INTO identities
     (id, version, name, root_path, fingerprint, registered_at)
     VALUES('legacy', '1.0.0', 'Legacy', '/legacy', 'legacy', '2026-01-01')`).run();
   legacyDb.prepare(`INSERT INTO agent_instances
     (id, identity_id, identity_version, display_name, status, container_name, workspace_path,
-     state_path, created_at, updated_at)
+     state_path, slack_channel_id, created_at, updated_at)
     VALUES('legacy-agent', 'legacy', '1.0.0', 'Legacy', 'stopped', 'agent-legacy',
-      '/legacy', '/legacy/state', '2026-01-01', '2026-01-01')`).run();
+      '/legacy', '/legacy/state', 'C-legacy', '2026-01-01', '2026-01-01')`).run();
+  legacyDb.prepare(`INSERT INTO agent_questions
+    VALUES('legacy-agent', 'q1', 'session', 'C-legacy', '123.456', '[]',
+      'pending', '2026-01-01', '2026-01-01')`).run();
+  legacyDb.prepare(`INSERT INTO agent_permissions
+    VALUES('legacy-agent', 'p1', 'session', 'C-legacy', '123.457', 'write',
+      '[]', '[]', '{}', NULL, 'pending', '2026-01-01', '2026-01-01')`).run();
   legacyDb.close();
   process.env.DATABASE_PATH = databasePath;
   vi.resetModules();
 
-  const [{ AgentRegistry }, { closeDatabase: close }] = await Promise.all([
+  const [{ AgentRegistry }, { db, closeDatabase: close }] = await Promise.all([
     import("../src/agents/registry.js"),
     import("../src/db.js")
   ]);
@@ -60,7 +81,7 @@ it("generates unique persistent passwords and migrates existing databases", asyn
   });
   registry.create({
     id: "agent-one", identityId: "test-identity", identityVersion: "1.0.0",
-    displayName: "One", containerName: "agent-one", workspacePath: "/one", statePath: "/one/state"
+    displayName: "One", containerName: "agent-one", workspacePath: "/one", statePath: "/one/state", topicId: "123"
   });
   registry.create({
     id: "agent-two", identityId: "test-identity", identityVersion: "1.0.0",
@@ -68,6 +89,19 @@ it("generates unique persistent passwords and migrates existing databases", asyn
   });
 
   const firstPassword = registry.getOpenCodePassword("agent-one");
+  expect(registry.get("legacy-agent")).toMatchObject({
+    id: "legacy-agent", displayName: "Legacy", status: "stopped", telegramTopicId: undefined
+  });
+  const columns = db.prepare("PRAGMA table_info(agent_instances)").all() as Array<{ name: string }>;
+  const indexes = db.prepare("PRAGMA index_list(agent_instances)").all() as Array<{ name: string }>;
+  expect(columns.map(column => column.name)).not.toContain("slack_channel_id");
+  expect(indexes.map(index => index.name)).not.toContain("idx_instances_channel");
+  expect(db.prepare("SELECT channel_id FROM agent_questions WHERE agent_id = ?").get("legacy-agent"))
+    .toEqual({ channel_id: "C-legacy" });
+  expect(db.prepare("SELECT channel_id FROM agent_permissions WHERE agent_id = ?").get("legacy-agent"))
+    .toEqual({ channel_id: "C-legacy" });
+  expect(db.pragma("foreign_key_check")).toEqual([]);
+  expect(registry.getByTopic("123")?.id).toBe("agent-one");
   const secondPassword = registry.getOpenCodePassword("agent-two");
   const legacyPassword = registry.getOpenCodePassword("legacy-agent");
   expect(firstPassword).toHaveLength(43);

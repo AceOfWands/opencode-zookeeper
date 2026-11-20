@@ -7,7 +7,7 @@ import type { AgentInstance, ResolvedIdentity } from "../types.js";
 import type { IdentityCatalog } from "../identity/catalog.js";
 import type { IdentityProvisioner } from "../identity/provisioner.js";
 import type { AgentRegistry } from "./registry.js";
-import type { SlackGateway } from "../slack/gateway.js";
+import type { TelegramGateway } from "../telegram/gateway.js";
 import type { ContainerRuntime, BindMount } from "../runtime/container-runtime.js";
 import type { IdentityEnvironmentSecrets } from "../identity/environment-secrets.js";
 import { AGENT_HOME, createContainerEnvironment } from "./container-environment.js";
@@ -35,7 +35,7 @@ export class AgentLifecycleService {
     private readonly provisioner: IdentityProvisioner,
     private readonly runtime: ContainerRuntime,
     private readonly registry: AgentRegistry,
-    private readonly slack: SlackGateway,
+    private readonly telegram: TelegramGateway,
     private readonly environmentSecrets: IdentityEnvironmentSecrets,
     private readonly activity: AgentActivityCoordinator,
     private readonly interactions: AgentInteractionService
@@ -57,17 +57,16 @@ export class AgentLifecycleService {
       fingerprint: identity.fingerprint
     });
     const id = crypto.randomUUID();
-    const safeName = `${config.SLACK_CHANNEL_PREFIX}-${displayName.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}-${id.slice(0, 6)}`;
     const sshPassphrase = identity.manifest.ssh?.passphrase_secret
       ? this.environmentSecrets.resolveSecret(identity.manifest.ssh.passphrase_secret)
       : undefined;
     let prepared: { root: string; workspace: string; state: string; sshKeyPath?: string } | undefined;
-    let channelId: string | undefined;
+    let topicId: string | undefined;
     let containerId: string | undefined;
     let registered = false;
     try {
       prepared = await this.provisioner.prepare(identity, id, sshPassphrase);
-      channelId = await this.slack.createPrivateChannel(safeName);
+      topicId = await this.telegram.createTopic(displayName);
       const containerName = `agent-${id.slice(0, 12)}`;
       this.registry.create({
         id,
@@ -77,14 +76,14 @@ export class AgentLifecycleService {
         containerName,
         workspacePath: prepared.workspace,
         statePath: prepared.state,
-        channelId
+        topicId
       });
       registered = true;
       await this.startPrepared(id, identity, prepared, containerName, value => { containerId = value; });
       const instance = this.registry.get(id)!;
-      if (channelId) {
-        await this.slack.postMessage(channelId,
-          `Hello, I'm *${displayName}*. My identity is \`${identityId}@${identity.manifest.version}\`. How can I help?`);
+      if (topicId) {
+        await this.telegram.postMessage(topicId,
+          `Hello, I'm ${displayName}. My identity is ${identityId}@${identity.manifest.version}. How can I help?`);
       }
       return instance;
     } catch (error) {
@@ -94,12 +93,12 @@ export class AgentLifecycleService {
           logger.warn({ err: updateError, instanceId: id }, "Could not mark failed agent creation as error");
         }
       }
-      await this.rollbackCreate(id, channelId, containerId);
+      await this.rollbackCreate(id, topicId, containerId);
       throw error;
     }
   }
 
-  private async rollbackCreate(id: string, channelId?: string, containerId?: string): Promise<void> {
+  private async rollbackCreate(id: string, topicId?: string, containerId?: string): Promise<void> {
     this.interactions.stopOpenCodeEventWatcher(id);
     if (containerId) {
       try { await this.runtime.remove(containerId); }
@@ -107,10 +106,10 @@ export class AgentLifecycleService {
         logger.warn({ err: error, instanceId: id, containerId }, "Could not remove container after failed agent creation");
       }
     }
-    if (channelId) {
-      try { await this.slack.archiveChannel(channelId); }
+    if (topicId) {
+      try { await this.telegram.deleteTopic(topicId); }
       catch (error) {
-        logger.warn({ err: error, instanceId: id, channelId }, "Could not archive Slack channel after failed agent creation");
+        logger.warn({ err: error, instanceId: id, topicId }, "Could not delete Telegram topic after failed agent creation");
       }
     }
     try { await fs.rm(path.join(config.instanceRoot, id), { recursive: true, force: true }); }
@@ -185,7 +184,9 @@ export class AgentLifecycleService {
     );
     if (!state.sessionId) throw new Error("OpenCode session state is missing");
     this.registry.update(id, { opencodeUrl: endpoint, status: "running" });
-    this.interactions.startOpenCodeEventWatcher(id, client, state.sessionId);
+    if (this.registry.get(id)?.telegramTopicId) {
+      this.interactions.startOpenCodeEventWatcher(id, client, state.sessionId);
+    }
   }
 
   private async resolveContainerEndpoint(containerId: string): Promise<string> {
@@ -286,13 +287,6 @@ export class AgentLifecycleService {
     this.registry.update(id, { status: "stopped", opencodeUrl: undefined });
   }
 
-  async stopByChannel(channelId: string): Promise<void> {
-    const instance = this.registry.getByChannel(channelId);
-    if (!instance || instance.status === "stopped") return;
-    await this.stop(instance.id);
-    logger.info({ instanceId: instance.id, channelId }, "Stopped agent for archived Slack channel");
-  }
-
   async restart(id: string): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
@@ -304,21 +298,17 @@ export class AgentLifecycleService {
     await this.start(id);
   }
 
-  async destroy(id: string, archiveChannel = true): Promise<void> {
+  async destroy(id: string): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
     this.interactions.stopOpenCodeEventWatcher(id);
-    if (instance.containerId) await this.runtime.remove(instance.containerId);
-    if (archiveChannel && instance.slackChannelId) await this.slack.archiveChannel(instance.slackChannelId);
+    if (instance.containerId) {
+      await this.runtime.remove(instance.containerId);
+      this.registry.update(id, { status: "stopped", containerId: undefined, opencodeUrl: undefined });
+    }
+    if (instance.telegramTopicId) await this.telegram.deleteTopic(instance.telegramTopicId);
     await fs.rm(path.join(config.instanceRoot, id), { recursive: true, force: true });
     this.registry.remove(id);
-  }
-
-  async destroyByChannel(channelId: string): Promise<void> {
-    const instance = this.registry.getByChannel(channelId);
-    if (!instance) return;
-    await this.destroy(instance.id, false);
-    logger.info({ instanceId: instance.id, channelId }, "Destroyed agent for deleted Slack channel");
   }
 
   async recover(): Promise<void> {

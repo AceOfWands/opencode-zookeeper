@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentInstance } from "../src/types.js";
 import type { AgentManager } from "../src/agents/manager.js";
 import type { AgentRegistry } from "../src/agents/registry.js";
-import type { SlackGateway } from "../src/slack/gateway.js";
+import type { TelegramGateway } from "../src/telegram/gateway.js";
 import { updateInstanceState, type InstanceState } from "../src/instance-state.js";
 
 const { configMock } = vi.hoisted(() => ({
@@ -66,7 +66,7 @@ async function setup(status: string, lastInteractionAt: number, lastAutonomyAt =
     status,
     containerId: "container-test",
     containerName: "agent-test",
-    slackChannelId: "channel-test",
+    telegramTopicId: "123",
     createdAt: new Date().toISOString()
   };
   const manager: Pick<AgentManager, "isProcessingInteraction" | "stopForIdle" | "ensureRunning"> = {
@@ -82,8 +82,8 @@ async function setup(status: string, lastInteractionAt: number, lastAutonomyAt =
     get: id => id === instanceId ? instance : undefined,
     getOpenCodePassword: () => "test-password"
   };
-  const slack: Pick<SlackGateway, "postMessage"> = { postMessage: vi.fn(async () => {}) };
-  const scheduler = new AgentScheduler(manager, registry, slack);
+  const telegram: Pick<TelegramGateway, "postMessage"> = { postMessage: vi.fn(async () => {}) };
+  const scheduler = new AgentScheduler(manager, registry, telegram);
   schedulers.push(scheduler);
   return { manager, instance, scheduler, statePath: path.join(root, instanceId, "instance-state.json"),
     snapshotPath: path.join(root, instanceId, "identity-snapshot.json") };

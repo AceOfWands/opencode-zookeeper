@@ -81,11 +81,11 @@ export class IdentityProvisioner {
     const interactionInstructions = [
       "",
       "## Asking for user input",
-      "When a missing decision blocks correct progress, use OpenCode's built-in question tool to ask the user. Prefer concise, concrete choices and wait for the user's answer before continuing. Questions are delivered in the agent's Slack channel.",
+      "When a missing decision blocks correct progress, use OpenCode's built-in question tool to ask the user. Prefer concise, concrete choices and wait for the user's answer before continuing. Questions are delivered in the agent's Telegram topic.",
       ...(identity.manifest.outputs?.files ? [
         "",
-        "## Sending files to Slack",
-        "When you need to deliver a generated file, call the `zookeeper-send-file` MCP tool with its path inside /workspace. The file is uploaded to this agent's Slack channel."
+        "## Sending files to Telegram",
+        "When you need to deliver a generated file, call the `zookeeper-send-file` MCP tool with its path inside /workspace. The file is uploaded to this agent's Telegram topic."
       ] : []),
       ...gitInstructions
     ].join("\n");
@@ -101,7 +101,7 @@ export class IdentityProvisioner {
         ...mcp,
         servers: {
           ...servers,
-          "zookeeper-slack": {
+          "zookeeper-telegram": {
             type: "remote",
             url: config.AGENT_MCP_URL,
             oauth: false,

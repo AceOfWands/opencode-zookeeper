@@ -1,16 +1,16 @@
-# Slack Agent Orchestrator
+# OpenCode Agent Orchestrator
 
-TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a dedicated private Slack channel. It supports an identity catalog, per-instance workspaces, optional SSH key mounts, repository bootstrap, OpenCode skills, SQLite metadata, Docker Engine API (including Podman's Docker-compatible API), and opt-in proactive scheduling.
+TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a dedicated topic in the owner's private Telegram bot chat. It supports an identity catalog, per-instance workspaces, optional SSH key mounts, repository bootstrap, OpenCode skills, SQLite metadata, Docker Engine API (including Podman's Docker-compatible API), and opt-in proactive scheduling.
 
 ## Architecture
 
-- One Slack App/bot shared by all agents.
-- One private Slack channel per agent instance.
+- One Telegram bot and private owner chat shared by all agents.
+- One private-chat topic per newly created agent instance.
 - One container + OpenCode server + persistent workspace/state volume per instance.
 - Each OpenCode server gets a unique cryptographically generated password, stored in the orchestrator's SQLite database.
 - Identity profiles are versioned filesystem templates; running instances pin a snapshot.
-- SQLite stores identity/instance/runtime/channel metadata and per-agent OpenCode authentication secrets. It does not store Slack messages or conversation transcripts.
-- Managed container lifecycle events update each agent's persisted status; the status is reconciled with the runtime when the event stream connects or reconnects. Slack channel deletion destroys the associated agent, while a received channel archive event stops its container.
+- SQLite stores identity/instance/runtime/topic metadata and per-agent OpenCode authentication secrets. It does not store Telegram messages or conversation transcripts.
+- Managed container lifecycle events update each agent's persisted status; the status is reconciled with the runtime when the event stream connects or reconnects. Deleting an agent also deletes its Telegram topic and all its messages.
 - `AGENT_IDLE_TIMEOUT_SECONDS` stops idle containers after the configured inactivity period and lets user or scheduled interactions wake them again; `0` disables this behavior.
 - OpenCode stores its own sessions under the persistent per-instance data directory.
 
@@ -18,15 +18,15 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
 
 - Node.js 22+ for local development, or Docker/Podman.
 - Docker Engine socket or Podman socket exposed to the orchestrator container.
-- Slack app with Socket Mode enabled.
+- Telegram bot with private-chat topics enabled via BotFather.
 - OpenCode-compatible image. `docker/sandbox-templates:opencode` is the configured default, but validate that image's startup command, filesystem layout, OpenCode binary and runtime compatibility before using it in production.
 - Git access and credentials for private repositories, if any.
 
 ## Quick start (Docker)
 
-1. Create a Slack app and enable Socket Mode. Create an app-level token with `connections:write`. Enable Interactivity & Shortcuts and register the `/identities`, `/agent-create`, and `/agent-oauth` slash commands; with Socket Mode, no public request URL is needed.
-2. Configure bot scopes: `chat:write`, `files:write`, `channels:manage`, `groups:write`, `groups:read`, `channels:read`, `files:read`, `users:read`, `reactions:read`, `app_mentions:read`. Subscribe to `message.channels`, `message.groups`, `reaction_added`, `channel_archive`, `channel_deleted` and `group_deleted`. Reinstall the app after changing scopes. Slack's Events API does not deliver the private-channel `group_archive` event; private-channel archives are therefore ignored.
-3. Copy `.env.example` to `.env`, fill in Slack tokens, owner user ID and a random `ADMIN_PASSWORD` (at least 24 characters). To enable audio messages, also set `TRANSCRIPTION_API_KEY` and `TRANSCRIPTION_API_BASE_URL` to credentials and the base URL of an OpenAI-compatible transcription API; both settings are required together. `TRANSCRIPTION_MODEL` defaults to `whisper-1`. Alternatively, unset `ADMIN_PASSWORD`, set `ADMIN_SECRET_FILE=/run/admin-secrets/admin-password`, place the password in `secrets/admin/admin-password`, and configure `HOST_ADMIN_SECRETS_DIR` to its host directory. If both password settings are supplied, `ADMIN_PASSWORD` takes precedence.
+1. Create a bot with [BotFather](https://t.me/BotFather), enable topics in private chats for that bot, and send `/start` to the bot from the owner's Telegram account. Note the bot token and the owner's numeric Telegram user ID. Before starting the orchestrator, the ID is available as `message.from.id` in the bot's [getUpdates](https://core.telegram.org/bots/api#getupdates) response; keep the token and response private.
+2. Ensure the bot has no webhook configured: the orchestrator receives updates using long polling and needs no public Telegram endpoint. Only one orchestrator may poll a given bot.
+3. Copy `.env.example` to `.env`, fill in `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_USER_ID` and a random `ADMIN_PASSWORD` (at least 24 characters). To enable audio messages, also set `TRANSCRIPTION_API_KEY` and `TRANSCRIPTION_API_BASE_URL` to credentials and the base URL of an OpenAI-compatible transcription API; both settings are required together. `TRANSCRIPTION_MODEL` defaults to `whisper-1`. Alternatively, unset `ADMIN_PASSWORD`, set `ADMIN_SECRET_FILE=/run/admin-secrets/admin-password`, place the password in `secrets/admin/admin-password`, and configure `HOST_ADMIN_SECRETS_DIR` to its host directory. If both password settings are supplied, `ADMIN_PASSWORD` takes precedence.
 4. Add an identity under `identity-catalog/identities/`.
 5. Set `HOST_INSTANCE_ROOT` and `HOST_SSH_SECRETS_DIR` in `.env` to absolute paths on the Docker/Podman host. This is essential: bind mount source paths are resolved by the host daemon, not by the orchestrator container. The defaults in `.env.example` are placeholders.
 6. Start:
@@ -42,9 +42,11 @@ TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a
      -H 'content-type: application/json' \
      -d '{"identityId":"software-architect","displayName":"Alex"}'
    ```
-8. The orchestrator creates a private Slack channel, invites the configured owner (the bot is already a member), provisions the workspace, starts OpenCode and creates a session. Message the agent in that channel.
+8. The orchestrator creates a topic in the owner's private bot chat, provisions the workspace, starts OpenCode and creates a session. Message the agent in that topic.
 
-The configured Slack owner can use `/identities` to list valid identity IDs, then create an instance with `/agent-create <identity-id> <agent name>`. For example: `/agent-create software-architect Alex`. The command replies privately with the new agent's Slack channel. In an agent channel, use `/agent-oauth providers` to list providers, `/agent-oauth authorize <provider-id>` to start OAuth, then `/agent-oauth callback <provider-id> [code]` after browser authorization. These commands are restricted to `SLACK_OWNER_USER_ID`. The orchestrator stores each agent's OpenCode server password in SQLite, so protect the database file and its backups accordingly.
+The configured Telegram owner can use `/identities` to list valid identity IDs, then create an instance with `/agent_create <identity-id> <agent name>`. For example: `/agent_create software-architect Alex`. In an agent topic, use `/agent_oauth providers` to list providers, `/agent_oauth authorize <provider-id>` to start OAuth, then `/agent_oauth callback <provider-id> [code]` after browser authorization. The bot accepts messages only from `TELEGRAM_OWNER_USER_ID` in that user's private chat. Protect the bot token, SQLite database and backups.
+
+Existing Slack instances are retained without a Telegram topic or Slack messaging; their workspaces and OpenCode sessions are not migrated. At startup, the database migration permanently removes the `agent_instances.slack_channel_id` column and its index; back up the database first if those IDs are needed. Existing question and permission records are preserved and may still contain old channel identifiers. Create new instances to use Telegram. If Telegram is not configured, agent creation remains available through the management API but creates no messaging topic.
 
 ### Podman
 
@@ -112,7 +114,7 @@ environment:
 
 `runtime.working_directory` is the absolute directory inside the agent container from which the OpenCode server is launched. It defaults to `/workspace`.
 
-`outputs.text` is always enabled. Set `outputs.files: true` to add the `zookeeper-send-file` MCP tool to newly provisioned agents. The tool uploads a file from the agent's `/workspace` to its own Slack channel; files are limited to 50 MB. The optional `outputs.git` permissions add `zookeeper-git-update`, `zookeeper-git-push`, `zookeeper-git-checkout`, and `zookeeper-git-list-branches` independently. These tools operate only on repositories configured for that identity and require the exact destination; update fetches the configured upstream and fast-forwards without a merge, push sends the current branch to its configured upstream, checkout switches to a local branch or fetches and creates a tracking branch from `origin` when the branch is absent locally, and list-branches queries `origin` and returns its available branch names. Git operations run in a temporary isolated helper container over the orchestrator's workspace mount, so changes are immediately visible to the agent without exposing SSH credentials to its container. The helper disables Git hooks; update fetches with credentials and performs the local fast-forward separately without them. For SSH-based operations, the helper temporarily mounts the identity key read-only and obtains any key passphrase from the vault for the SSH process. SSH host keys must be present in `SSH_SECRETS_DIR/known_hosts` or in the orchestrator user's `~/.ssh/known_hosts`. In Docker Compose, agents and the orchestrator share `slack-agent-net`, and the MCP endpoint is available at `http://orchestrator:3000/mcp`. When running the orchestrator on the host with `npm run dev` on Windows/Docker Desktop, use `AGENT_MCP_URL=http://host.docker.internal:3000/mcp`. Set `CONTAINER_NETWORK` if the agents use a different Docker network. The agent ID is used as its bearer token and only resolves to that agent's channel.
+`outputs.text` is always enabled. Set `outputs.files: true` to add the `zookeeper-send-file` MCP tool to newly provisioned agents. The tool uploads a file from the agent's `/workspace` to its own Telegram topic; files are limited to 50 MB. The optional `outputs.git` permissions add `zookeeper-git-update`, `zookeeper-git-push`, `zookeeper-git-checkout`, and `zookeeper-git-list-branches` independently. These tools operate only on repositories configured for that identity and require the exact destination; update fetches the configured upstream and fast-forwards without a merge, push sends the current branch to its configured upstream, checkout switches to a local branch or fetches and creates a tracking branch from `origin` when the branch is absent locally, and list-branches queries `origin` and returns its available branch names. Git operations run in a temporary isolated helper container over the orchestrator's workspace mount, so changes are immediately visible to the agent without exposing SSH credentials to its container. The helper disables Git hooks; update fetches with credentials and performs the local fast-forward separately without them. For SSH-based operations, the helper temporarily mounts the identity key read-only and obtains any key passphrase from the vault for the SSH process. SSH host keys must be present in `SSH_SECRETS_DIR/known_hosts` or in the orchestrator user's `~/.ssh/known_hosts`. In Docker Compose, agents and the orchestrator share `slack-agent-net`, and the MCP endpoint is available at `http://orchestrator:3000/mcp`. When running the orchestrator on the host with `npm run dev` on Windows/Docker Desktop, use `AGENT_MCP_URL=http://host.docker.internal:3000/mcp`. Set `CONTAINER_NETWORK` if the agents use a different Docker network. The agent ID is used as its bearer token and only resolves to that agent's topic.
 
 `environment` is an optional map of variable names to string values. These values are injected into containers created from the identity. The editor's **Secret** checkbox stores a value in the encrypted vault and writes only a `secret://<id>` reference into this map. Existing agent instances keep their identity snapshot; changes apply to new instances. `HOME`, `XDG_CACHE_HOME`, `TINI_SUBREAPER` and `OPENCODE_SERVER_PASSWORD` are reserved by the runtime.
 
@@ -156,15 +158,15 @@ The web console at `/` shows agent runtime statuses and keeps them up to date ov
 - `DELETE /api/agents/:id`
 - `POST /api/agents/:id/message` body `{ "text": "..." }`
 
-## Slack behavior
+## Telegram behavior
 
-Incoming messages in mapped private channels are routed to the corresponding OpenCode session. Bot messages and message edits are ignored. Outgoing responses are posted back into the same channel. Each channel maps to one agent instance; agents do not communicate with one another.
+Incoming messages in the owner's mapped private-chat topics are routed to the corresponding OpenCode session. Bot messages and message edits are ignored. Outgoing responses are posted in the same topic. Each topic maps to one agent instance; agents do not communicate with one another. Voice and audio files are transcribed when the transcription API is configured; Telegram's hosted Bot API limits downloads to 20 MB.
 
-OpenCode `question.asked` events are posted to the agent's Slack channel. The owner answers by replying in the question's thread; listed choices can be sent by label or number. For multiple questions, send one answer per line, and separate multiple selections with semicolons. The orchestrator submits these answers to the pending OpenCode question rather than treating them as a new prompt.
+OpenCode `question.asked` events are posted to the agent's topic. The owner answers using Telegram's reply action on the question message; listed choices can be sent by label or number. For multiple questions, send one answer per line, and separate multiple selections with semicolons. The orchestrator submits these answers to the pending OpenCode question rather than treating them as a new prompt.
 
-OpenCode `permission.asked` events are posted with the requested action, resource patterns and full request metadata. The owner can reply in the thread with exactly `allow once` or `deny`, or react to the request with ✅ to allow it once; `always allow` is available only when OpenCode supplies a persistent scope, which is shown in the request. Permission decisions are sent to OpenCode unchanged, and only the configured Slack owner can submit them.
+OpenCode `permission.asked` events are posted with the requested action, resource patterns and request metadata. Reply directly to the request with `allow once` or `deny`; `always allow` is available only when OpenCode supplies a persistent scope. Long questions and permissions are split across messages; reply to the final message.
 
-The `/identities` and `/agent-create` management commands are restricted to `SLACK_OWNER_USER_ID`.
+Telegram updates are acknowledged when dispatched, so a process crash can interrupt an in-flight message. The bot does not automatically destroy agents when topics are deleted manually; delete the agent through the management API or UI before deleting its topic, so the orchestrator can clean up both.
 
 ## Autonomy
 
