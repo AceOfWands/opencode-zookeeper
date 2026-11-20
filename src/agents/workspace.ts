@@ -470,6 +470,13 @@ export class AgentWorkspaceService {
           `+refs/heads/${branch}:refs/remotes/origin/${branch}`
         ], true);
         throwGitError(fetched, "remote branch fetch");
+        const remoteBranch = await runGit(helperId, [
+          "show-ref", "--verify", "--quiet", `refs/remotes/origin/${branch}`
+        ]);
+        if (remoteBranch.exitCode === 1) {
+          throw new Error(`Remote branch origin/${branch} was not found after fetch`);
+        }
+        if (remoteBranch.exitCode !== 0) throwGitError(remoteBranch, "remote branch lookup");
         const filters = await runGit(helperId, [
           "config", "--local", "--name-only", "--get-regexp", "^filter\\..*\\.(smudge|process|clean)$"
         ]);

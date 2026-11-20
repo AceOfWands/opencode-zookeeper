@@ -43,6 +43,9 @@ describe("agent Git tools", () => {
       if (args[0] === "show-ref" && args[3] === "refs/heads/feature/remote") {
         return { output: "", exitCode: 1 };
       }
+      if (args[0] === "show-ref" && args[3] === "refs/remotes/origin/feature/remote") {
+        return { output: "abc123 refs/remotes/origin/feature/remote\n", exitCode: 0 };
+      }
       if (args[0] === "remote") return { output: "https://example.test/service.git\n", exitCode: 0 };
       if (args[0] === "config") return { output: "", exitCode: 1 };
       return { output: "", exitCode: 0 };

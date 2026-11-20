@@ -143,7 +143,7 @@ export class IdentityProvisioner {
         ];
         if (repository.branch) args.push("--branch", repository.branch);
         args.push(repository.url, destination);
-        const env = {
+        const env: NodeJS.ProcessEnv = {
           ...process.env,
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null"
