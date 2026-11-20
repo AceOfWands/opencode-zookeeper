@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useSnackbar } from "notistack";
 import { CatalogSidebar } from "./CatalogSidebar";
 import { IdentityEditor } from "./IdentityEditor";
 import { createApiClient, createDraft, errorMessage, isRecord } from "./api";
@@ -26,12 +27,16 @@ export default function App() {
   const [sshKeyPassphraseRequired, setSshKeyPassphraseRequired] = useState(false);
   const [sshKeyCheckError, setSshKeyCheckError] = useState<string | null>(null);
   const [sshKeyCheckInFlight, setSshKeyCheckInFlight] = useState(false);
-  const [notice, setNotice] = useState<{ message: string; kind: "success" | "error" } | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const tokenRef = useRef(sessionStorage.getItem("identityCatalogToken") ?? "");
   const [authenticated, setAuthenticated] = useState(Boolean(tokenRef.current));
   const agentsRefreshInFlight = useRef(false);
   const tokenDialog = useRef<HTMLDialogElement>(null);
+  const { enqueueSnackbar, closeSnackbar } = useSnackbar();
+
+  const notify = (message: string, variant: "success" | "error") => {
+    enqueueSnackbar(message, { variant, preventDuplicate: true });
+  };
 
   const showTokenDialog = () => {
     if (tokenDialog.current && !tokenDialog.current.open) tokenDialog.current.showModal();
@@ -65,7 +70,7 @@ export default function App() {
 
   const loadIdentity = async (id: string) => {
     try {
-      setNotice(null);
+      closeSnackbar();
       const identity = await api<EditableIdentity>(`/api/identities/${encodeURIComponent(id)}`);
       setSelectedId(id);
       setCreating(false);
@@ -73,7 +78,7 @@ export default function App() {
       setDraft(createDraft(identity));
       await refreshList();
     } catch (error) {
-      setNotice({ message: errorMessage(error), kind: "error" });
+      notify(errorMessage(error), "error");
       throw error;
     }
   };
@@ -83,7 +88,7 @@ export default function App() {
       showTokenDialog();
       return;
     }
-    void refreshList().catch(error => setNotice({ message: errorMessage(error), kind: "error" }));
+    void refreshList().catch(error => notify(errorMessage(error), "error"));
   }, [authenticated]);
 
   useAgentEventStream(authenticated, getToken, handleUnauthorized, setAgents, setAgentsCheckedAt, setAgentsError);
@@ -118,7 +123,7 @@ export default function App() {
   }, [authenticated, sshKeyRef]);
 
   const startNewIdentity = () => {
-    setNotice(null);
+    closeSnackbar();
     setSelectedId(null);
     setOriginal(null);
     setCreating(true);
@@ -141,6 +146,7 @@ export default function App() {
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!draft) return;
+    closeSnackbar();
 
     try {
       let opencodeConfig: unknown;
@@ -232,9 +238,9 @@ export default function App() {
         { method: isCreating ? "POST" : "PUT", body: JSON.stringify(payload) }
       );
       await loadIdentity(payload.id);
-      setNotice({ message: "Identity saved successfully.", kind: "success" });
+      notify("Identity saved successfully.", "success");
     } catch (error) {
-      setNotice({ message: errorMessage(error), kind: "error" });
+      notify(errorMessage(error), "error");
     }
   };
 
@@ -245,23 +251,23 @@ export default function App() {
       setSelectedId(null);
       setOriginal(null);
       setDraft(null);
-      setNotice({ message: "Identity deleted.", kind: "success" });
+      notify("Identity deleted.", "success");
       await refreshList();
     } catch (error) {
-      setNotice({ message: errorMessage(error), kind: "error" });
+      notify(errorMessage(error), "error");
     }
   };
 
   const handleDeleteAgent = async (agent: AgentStatus) => {
     if (!window.confirm(`Delete agent "${agent.displayName}"? Its container (if present), Slack channel, and local data will also be removed.`)) return;
     setDeletingAgentId(agent.id);
-    setNotice(null);
+    closeSnackbar();
     try {
       await api(`/api/agents/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
       setAgents(current => current.filter(item => item.id !== agent.id));
-      setNotice({ message: `Agent "${agent.displayName}" deleted.`, kind: "success" });
+      notify(`Agent "${agent.displayName}" deleted.`, "success");
     } catch (error) {
-      setNotice({ message: errorMessage(error), kind: "error" });
+      notify(errorMessage(error), "error");
     } finally {
       setDeletingAgentId(null);
     }
@@ -334,12 +340,6 @@ export default function App() {
               <button type="button" disabled={!selectedId || creating} onClick={() => void handleDelete()} className="rounded-lg border border-rose-900/70 px-3 py-2 text-sm text-rose-300 hover:bg-rose-950/60 disabled:opacity-40 cursor-pointer">Delete</button>
             </div>
           </header>
-
-          {notice && (
-            <div role="status" className={`mb-5 rounded-xl border px-4 py-3 text-sm ${notice.kind === "error" ? "border-rose-900 bg-rose-950/50 text-rose-200" : "border-emerald-900 bg-emerald-950/40 text-emerald-200"}`}>
-              {notice.message}
-            </div>
-          )}
 
           {!draft ? (
             <div className="rounded-2xl border border-dashed border-slate-700 p-12 text-center">
