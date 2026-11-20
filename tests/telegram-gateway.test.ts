@@ -72,6 +72,50 @@ afterEach(() => {
 });
 
 describe("Telegram private topics", () => {
+  it("shows slash commands and an inline main menu", async () => {
+    const { gateway, fetchMock } = setup();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/getMe")) return new Response(JSON.stringify({ ok: true, result: { id: 999 } }));
+      if (target.endsWith("/getWebhookInfo")) return new Response(JSON.stringify({ ok: true, result: { url: "" } }));
+      return new Response(JSON.stringify({ ok: true, result: {} }));
+    });
+    await gateway.start();
+    await gateway.stop();
+    await gateway.handleUpdate({
+      update_id: 1,
+      message: {
+        message_id: 200, chat: { id: 123, type: "private" },
+        from: { id: 123, is_bot: false }, text: "/start"
+      }
+    } as never);
+    const calls = fetchMock.mock.calls.map(([url, options]) => ({
+      url: String(url),
+      body: options?.body ? JSON.parse(String(options.body)) : undefined
+    }));
+    expect(calls).toContainEqual(expect.objectContaining({
+      url: expect.stringContaining("/setMyCommands"),
+      body: expect.objectContaining({
+        commands: expect.arrayContaining([
+          expect.objectContaining({ command: "create" }),
+          expect.objectContaining({ command: "identities" }),
+          expect.objectContaining({ command: "agent_oauth" })
+        ])
+      })
+    }));
+    expect(calls).toContainEqual(expect.objectContaining({
+      url: expect.stringContaining("/setChatMenuButton"),
+      body: expect.objectContaining({ chat_id: "123", menu_button: { type: "commands" } })
+    }));
+    expect(calls).toContainEqual(expect.objectContaining({
+      url: expect.stringContaining("/sendMessage"),
+      body: expect.objectContaining({
+        text: "OpenCode Agent Manager\n\nChoose a command:",
+        reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) })
+      })
+    }));
+  });
+
   it("creates an agent through the guided inline-keyboard wizard", async () => {
     const catalog = { list: vi.fn().mockResolvedValue([
       { id: "software-architect", name: "Software Architect" }

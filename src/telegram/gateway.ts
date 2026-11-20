@@ -129,6 +129,12 @@ export class TelegramGateway {
         { command: "agent_oauth", description: "Manage provider OAuth" }
       ]
     });
+    await this.api("setChatMenuButton", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      menu_button: {
+        type: "commands"
+      }
+    });
     this.controller = new AbortController();
     this.polling = this.poll(String(bot.id), this.controller.signal);
     logger.info("Telegram long polling started");
@@ -343,7 +349,7 @@ export class TelegramGateway {
     const [commandWithBot, ...args] = text.trim().split(/\s+/);
     const command = commandWithBot?.split("@")[0];
     if (command === "/start") {
-      await this.send(topicId, "Use /create for the guided flow, /identities to list identities, or /agent_create <identity-id> <agent name> for a quick command.");
+      await this.showMainMenu(topicId);
     } else if (command === "/create" || command === "/cancel") {
       if (command === "/cancel") {
         this.creationWizard = undefined;
@@ -386,6 +392,21 @@ export class TelegramGateway {
     } else {
       await this.send(topicId, "Unknown command.");
     }
+  }
+
+  private async showMainMenu(topicId: string | undefined): Promise<void> {
+    await this.api("sendMessage", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      ...(topicId ? { message_thread_id: Number(topicId) } : {}),
+      text: "OpenCode Agent Manager\n\nChoose a command:",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "Create agent", callback_data: "menu_create" }],
+          [{ text: "List identities", callback_data: "menu_identities" }],
+          [{ text: "Provider OAuth", callback_data: "menu_oauth" }]
+        ]
+      }
+    });
   }
 
   private async startCreationWizard(): Promise<void> {
@@ -441,6 +462,36 @@ export class TelegramGateway {
       return;
     }
     const data = callback.data;
+    if (data === "menu_create") {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
+      await this.startCreationWizard();
+      return;
+    }
+    if (data === "menu_identities") {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
+      const identities = await this.catalog.list();
+      await this.send(undefined, identities.length
+        ? `Available identities:\n${identities.map(identity => `${identity.id} - ${identity.name} (v${identity.version})`).join("\n")}`
+        : "No valid identities are available.");
+      return;
+    }
+    if (data === "menu_oauth") {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
+      const topicId = callback.message?.message_thread_id === undefined
+        ? undefined
+        : String(callback.message.message_thread_id);
+      const instance = topicId ? this.registry.getByTopic(topicId) : undefined;
+      if (!instance) {
+        await this.send(topicId, "Open an agent topic, then use Provider OAuth.");
+        return;
+      }
+      const result = await this.callbacks.listProviderAuth(instance.id);
+      await this.send(topicId, result.providers.length
+        ? result.providers.map(provider =>
+          `${provider.id} - ${provider.name}${result.connected.includes(provider.id) ? " (connected)" : ""}${result.oauthProviders.includes(provider.id) ? " (OAuth)" : ""}`).join("\n")
+        : "No providers are available.");
+      return;
+    }
     if (data?.startsWith("ac_identity:")) {
       const index = Number(data.slice("ac_identity:".length));
       const wizard = this.creationWizard;
