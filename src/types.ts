@@ -46,12 +46,21 @@ export interface ResolvedIdentity {
   fingerprint: string;
 }
 
+export type AgentStatus =
+  | "provisioning"
+  | "starting"
+  | "running"
+  | "idle"
+  | "stopped"
+  | "error"
+  | "paused";
+
 export interface AgentInstance {
   id: string;
   identityId: string;
   identityVersion: string;
   displayName: string;
-  status: string;
+  status: AgentStatus;
   containerId?: string;
   containerName: string;
   slackChannelId?: string;

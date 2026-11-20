@@ -1,7 +1,19 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import { db } from "../db.js";
-import type { AgentInstance } from "../types.js";
+import type { AgentInstance, AgentStatus } from "../types.js";
+
+function isAgentStatus(value: unknown): value is AgentStatus {
+  return typeof value === "string" && [
+    "provisioning",
+    "starting",
+    "running",
+    "idle",
+    "stopped",
+    "error",
+    "paused",
+  ].includes(value);
+}
 
 export class AgentRegistry {
   private readonly events = new EventEmitter();
@@ -57,7 +69,7 @@ export class AgentRegistry {
     if (result.changes > 0) this.events.emit("change");
   }
 
-  updateContainerStatus(containerId: string, status: string): boolean {
+  updateContainerStatus(containerId: string, status: AgentStatus): boolean {
     const result = db.prepare(`UPDATE agent_instances SET status = ?, updated_at = ?
       WHERE container_id = ? AND status != ? AND NOT (status = 'idle' AND ? != 'running')`)
       .run(status, new Date().toISOString(), containerId, status, status);
@@ -82,9 +94,12 @@ export class AgentRegistry {
   }
 
   private map(row: Record<string, unknown>): AgentInstance {
+    if (!isAgentStatus(row.status)) {
+      throw new Error(`Unknown agent status '${String(row.status)}'`);
+    }
     return {
       id: String(row.id), identityId: String(row.identity_id), identityVersion: String(row.identity_version),
-      displayName: String(row.display_name), status: String(row.status),
+      displayName: String(row.display_name), status: row.status,
       containerId: row.container_id ? String(row.container_id) : undefined,
       containerName: String(row.container_name),
       slackChannelId: row.slack_channel_id ? String(row.slack_channel_id) : undefined,
