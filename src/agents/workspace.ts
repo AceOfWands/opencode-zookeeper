@@ -13,7 +13,7 @@ import type { AgentRegistry } from "./registry.js";
 import type { SlackGateway } from "../slack/gateway.js";
 
 const MAX_SLACK_FILE_SIZE = 50 * 1024 * 1024;
-export type GitRepositoryAction = "update" | "push" | "checkout";
+export type GitRepositoryAction = "update" | "push" | "checkout" | "branches";
 
 export interface AgentToolCapabilities {
   files: boolean;
@@ -140,7 +140,8 @@ export class AgentWorkspaceService {
       git: {
         update: snapshot.manifest?.outputs?.git?.update === true,
         push: snapshot.manifest?.outputs?.git?.push === true,
-        checkout: snapshot.manifest?.outputs?.git?.checkout === true
+        checkout: snapshot.manifest?.outputs?.git?.checkout === true,
+        branches: snapshot.manifest?.outputs?.git?.branches === true
       }
     };
   }
@@ -443,8 +444,24 @@ export class AgentWorkspaceService {
       });
     }
 
-    return runInHelper(action === "push" || action === "checkout", async helperId => {
+    return runInHelper(action === "push" || action === "checkout" || action === "branches", async helperId => {
       await assertGitRoot(helperId);
+      if (action === "branches") {
+        const remote = await runGit(helperId, ["remote", "get-url", "origin"]);
+        throwGitError(remote, "remote lookup");
+        if (remote.output.trim() !== repository.url) {
+          throw new Error("Git origin does not match the repository URL configured for this identity");
+        }
+        const result = await runGit(helperId, ["ls-remote", "--heads", "origin"], true);
+        throwGitError(result, "remote branch listing");
+        const branches = result.output.split(/\r?\n/)
+          .map(line => /^\S+\s+refs\/heads\/(.+)$/u.exec(line)?.[1])
+          .filter((branchName): branchName is string => Boolean(branchName))
+          .sort((left, right) => left.localeCompare(right));
+        return branches.length > 0
+          ? branches.join("\n")
+          : "No remote branches found.";
+      }
       if (action === "checkout") {
         const branchResult = await runGit(helperId, ["check-ref-format", "--branch", branch!]);
         if (branchResult.exitCode !== 0) throw new Error("Invalid branch name");

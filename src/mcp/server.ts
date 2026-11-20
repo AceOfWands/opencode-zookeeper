@@ -49,9 +49,10 @@ export function registerAgentMcpServer(
       action: GitRepositoryAction,
       title: string,
       description: string,
-      inputSchema: { repository: z.ZodString; branch?: z.ZodString }
+      inputSchema: { repository: z.ZodString; branch?: z.ZodString },
+      toolName?: string
     ) => {
-      server.registerTool(`zookeeper-git-${action}`, {
+      server.registerTool(toolName ?? `zookeeper-git-${action}`, {
         title,
         description,
         inputSchema
@@ -83,6 +84,11 @@ export function registerAgentMcpServer(
         repository: z.string().min(1).max(512).describe("Exact configured repository destination inside /workspace."),
         branch: z.string().min(1).max(255).describe("Local or remote branch name.")
       });
+    }
+    if (capabilities.git.branches) {
+      registerGitTool("branches", "List remote branches", "List branch names available on the configured origin remote.", {
+        repository: z.string().min(1).max(512).describe("Exact configured repository destination inside /workspace.")
+      }, "zookeeper-git-list-branches");
     }
 
     const transport = new StreamableHTTPServerTransport({

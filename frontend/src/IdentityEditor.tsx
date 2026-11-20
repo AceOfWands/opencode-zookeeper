@@ -84,6 +84,10 @@ export function IdentityEditor({
             <input type="checkbox" checked={draft.gitCheckout} onChange={event => setField("gitCheckout", event.currentTarget.checked)} className="accent-indigo-500" />
             <span><span className="block font-medium">Git checkout</span><span className="mt-1 block text-xs text-slate-400">Switch to a local branch or fetch and create a tracking branch from origin.</span></span>
           </label>
+          <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-sm text-slate-200">
+            <input type="checkbox" checked={draft.gitBranches} onChange={event => setField("gitBranches", event.currentTarget.checked)} className="accent-indigo-500" />
+            <span><span className="block font-medium">Git remote branches</span><span className="mt-1 block text-xs text-slate-400">List branches available on the configured origin remote.</span></span>
+          </label>
         </div>
         <p className="mt-3 text-xs text-slate-400">Git tools use a temporary isolated helper and the orchestrator's SSH key; credentials are not mounted into this agent. The SSH runtime mount below is only for direct SSH use by the agent.</p>
       </section>

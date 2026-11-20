@@ -41,6 +41,7 @@ export function createDraft(identity?: EditableIdentity): IdentityDraft {
     gitUpdate: Boolean(identity?.outputs?.git?.update),
     gitPush: Boolean(identity?.outputs?.git?.push),
     gitCheckout: Boolean(identity?.outputs?.git?.checkout),
+    gitBranches: Boolean(identity?.outputs?.git?.branches),
     environment: identity?.environment.map(variable => ({ ...variable })) ?? [],
     sshKeyRef: identity?.ssh?.key_ref ?? "",
     sshPassphraseKeyRef: identity?.ssh?.key_ref ?? "",

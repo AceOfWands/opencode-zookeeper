@@ -75,6 +75,7 @@ export class IdentityProvisioner {
       ...(gitTools.update ? ["- `zookeeper-git-update`: fast-forward-only update from the configured upstream."] : []),
       ...(gitTools.push ? ["- `zookeeper-git-push`: push the current branch to its configured upstream."] : []),
       ...(gitTools.checkout ? ["- `zookeeper-git-checkout`: switch to a local branch, or fetch and create it from `origin` when absent locally."] : []),
+      ...(gitTools.branches ? ["- `zookeeper-git-list-branches`: list branch names available on the configured `origin` remote."] : []),
       ...identity.repositories.map(repository => `- Repository destination: \`${repository.destination}\``)
     ] : [];
     const interactionInstructions = [

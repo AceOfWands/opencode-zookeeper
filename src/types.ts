@@ -15,7 +15,7 @@ export interface IdentityManifest {
   outputs?: {
     text: true;
     files: boolean;
-    git?: { update?: boolean; push?: boolean; checkout?: boolean };
+    git?: { update?: boolean; push?: boolean; checkout?: boolean; branches?: boolean };
   };
   user_data?: string;
   environment?: IdentityEnvironment;

@@ -42,7 +42,7 @@ export interface EditableIdentity {
   instructions: string;
   userData?: string;
   opencodeConfig: Record<string, unknown>;
-  outputs: { text: boolean; files: boolean; git: { update: boolean; push: boolean; checkout: boolean } };
+  outputs: { text: boolean; files: boolean; git: { update: boolean; push: boolean; checkout: boolean; branches: boolean } };
   environment: EnvironmentVariable[];
   ssh?: {
     key_ref: string;
@@ -70,6 +70,7 @@ export interface IdentityDraft {
   gitUpdate: boolean;
   gitPush: boolean;
   gitCheckout: boolean;
+  gitBranches: boolean;
   environment: EnvironmentVariable[];
   sshKeyRef: string;
   sshPassphraseKeyRef: string;
@@ -94,7 +95,7 @@ export interface IdentityPayload {
   instructions: string;
   userData: string;
   opencodeConfig: Record<string, unknown>;
-  outputs: { text: true; files: boolean; git: { update: boolean; push: boolean; checkout: boolean } };
+  outputs: { text: true; files: boolean; git: { update: boolean; push: boolean; checkout: boolean; branches: boolean } };
   environment: EnvironmentVariable[];
   repositories: Array<{ url: string; branch?: string; destination: string }>;
   skills: Skill[];

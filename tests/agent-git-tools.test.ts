@@ -29,7 +29,7 @@ describe("agent Git tools", () => {
     const agentRoot = path.join(tempRoot, agentId);
     await mkdir(path.join(agentRoot, "workspace", "service"), { recursive: true });
     await writeFile(path.join(agentRoot, "identity-snapshot.json"), JSON.stringify({
-      manifest: { outputs: { git: { update: true, push: true, checkout: true } } },
+      manifest: { outputs: { git: { update: true, push: true, checkout: true, branches: true } } },
       repositories: [{ url: "https://example.test/service.git", destination: "service" }]
     }));
 
@@ -45,6 +45,12 @@ describe("agent Git tools", () => {
       }
       if (args[0] === "show-ref" && args[3] === "refs/remotes/origin/feature/remote") {
         return { output: "abc123 refs/remotes/origin/feature/remote\n", exitCode: 0 };
+      }
+      if (args[0] === "ls-remote") {
+        return {
+          output: "abc123\trefs/heads/main\ndef456\trefs/heads/feature/new-login\n",
+          exitCode: 0
+        };
       }
       if (args[0] === "remote") return { output: "https://example.test/service.git\n", exitCode: 0 };
       if (args[0] === "config") return { output: "", exitCode: 1 };
@@ -67,10 +73,11 @@ describe("agent Git tools", () => {
     await manager.gitRepositoryAction(agentId, "push", "service");
     await manager.gitRepositoryAction(agentId, "checkout", "service", "feature/fix");
     await manager.gitRepositoryAction(agentId, "checkout", "service", "feature/remote");
+    await manager.gitRepositoryAction(agentId, "branches", "service");
 
-    expect(create).toHaveBeenCalledTimes(5);
-    expect(start).toHaveBeenCalledTimes(5);
-    expect(remove).toHaveBeenCalledTimes(5);
+    expect(create).toHaveBeenCalledTimes(6);
+    expect(start).toHaveBeenCalledTimes(6);
+    expect(remove).toHaveBeenCalledTimes(6);
     expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({
       image: config.AGENT_IMAGE,
       env: {},
@@ -100,6 +107,9 @@ describe("agent Git tools", () => {
     ], "/workspace/service", expect.any(Object));
     expect(exec).toHaveBeenCalledWith("git-helper", "git", [
       "switch", "--track", "-c", "feature/remote", "origin/feature/remote"
+    ], "/workspace/service", expect.any(Object));
+    expect(exec).toHaveBeenCalledWith("git-helper", "git", [
+      "ls-remote", "--heads", "origin"
     ], "/workspace/service", expect.any(Object));
 
     await expect(manager.gitRepositoryAction(agentId, "push", "unconfigured"))

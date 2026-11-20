@@ -31,9 +31,10 @@ const PayloadSchema = z.object({
     git: z.object({
       update: z.boolean(),
       push: z.boolean(),
-      checkout: z.boolean()
-    }).default({ update: false, push: false, checkout: false })
-  }).default({ text: true, files: false, git: { update: false, push: false, checkout: false } }),
+      checkout: z.boolean(),
+      branches: z.boolean().default(false)
+    }).default({ update: false, push: false, checkout: false, branches: false })
+  }).default({ text: true, files: false, git: { update: false, push: false, checkout: false, branches: false } }),
   environment: IdentityEnvironmentSchema.default({}),
   ssh: z.object({
     key_ref: z.string().trim().min(1).max(255),
