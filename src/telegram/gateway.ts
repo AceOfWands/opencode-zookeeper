@@ -35,6 +35,14 @@ interface TelegramMessage {
 interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
+}
+
+interface TelegramCallbackQuery {
+  id: string;
+  from: { id: number; is_bot: boolean };
+  message?: TelegramMessage;
+  data?: string;
 }
 
 interface InteractionCallbacks {
@@ -69,6 +77,12 @@ export class TelegramGateway {
   private controller?: AbortController;
   private polling?: Promise<void>;
   private readonly promptQueues = new Map<string, Promise<void>>();
+  private creationWizard?: {
+    step: "identity" | "name" | "confirm";
+    identities: Array<{ id: string; name: string }>;
+    identityId?: string;
+    displayName?: string;
+  };
 
   constructor(
     private readonly registry: AgentRegistry,
@@ -107,6 +121,14 @@ export class TelegramGateway {
     if (!Number.isSafeInteger(bot.id) || bot.id <= 0) throw new Error("Telegram did not return a valid bot ID");
     const webhook = await this.api<{ url: string }>("getWebhookInfo", {});
     if (webhook.url) throw new Error("Telegram webhook is configured; remove it before using long polling");
+    await this.api("setMyCommands", {
+      commands: [
+        { command: "create", description: "Create a new agent" },
+        { command: "identities", description: "List available identities" },
+        { command: "agent_create", description: "Create an agent with explicit arguments" },
+        { command: "agent_oauth", description: "Manage provider OAuth" }
+      ]
+    });
     this.controller = new AbortController();
     this.polling = this.poll(String(bot.id), this.controller.signal);
     logger.info("Telegram long polling started");
@@ -124,7 +146,7 @@ export class TelegramGateway {
     while (!signal.aborted) {
       try {
         const updates = await this.api<TelegramUpdate[]>("getUpdates", {
-          ...(offset === undefined ? {} : { offset }), timeout: 25, allowed_updates: ["message"]
+          ...(offset === undefined ? {} : { offset }), timeout: 25, allowed_updates: ["message", "callback_query"]
         }, signal);
         for (const update of updates) {
           offset = update.update_id + 1;
@@ -244,6 +266,10 @@ export class TelegramGateway {
   }
 
   async handleUpdate(update: TelegramUpdate): Promise<void> {
+    if (update.callback_query) {
+      await this.handleCallbackQuery(update.callback_query);
+      return;
+    }
     const message = update.message;
     if (!message || message.chat.type !== "private" || !message.from || message.from.is_bot
       || String(message.from.id) !== config.TELEGRAM_OWNER_USER_ID
@@ -253,6 +279,10 @@ export class TelegramGateway {
       const text = message.text ?? message.caption ?? "";
       if (text.startsWith("/")) {
         await this.handleCommand(topicId, text);
+        return;
+      }
+      if (!topicId && this.creationWizard?.step === "name") {
+        await this.finishWizardName(text);
         return;
       }
       if (!topicId) return;
@@ -313,7 +343,14 @@ export class TelegramGateway {
     const [commandWithBot, ...args] = text.trim().split(/\s+/);
     const command = commandWithBot?.split("@")[0];
     if (command === "/start") {
-      await this.send(topicId, "Use /identities and /agent_create <identity-id> <agent name> to create an agent.");
+      await this.send(topicId, "Use /create for the guided flow, /identities to list identities, or /agent_create <identity-id> <agent name> for a quick command.");
+    } else if (command === "/create" || command === "/cancel") {
+      if (command === "/cancel") {
+        this.creationWizard = undefined;
+        await this.send(topicId, "Agent creation cancelled.");
+        return;
+      }
+      await this.startCreationWizard();
     } else if (command === "/identities") {
       const identities = await this.catalog.list();
       await this.send(topicId, identities.length ? `Available identities:\n${identities.map(identity => `${identity.id} - ${identity.name} (v${identity.version})`).join("\n")}` : "No valid identities are available.");
@@ -349,5 +386,102 @@ export class TelegramGateway {
     } else {
       await this.send(topicId, "Unknown command.");
     }
+  }
+
+  private async startCreationWizard(): Promise<void> {
+    const identities = await this.catalog.list();
+    if (identities.length === 0) {
+      await this.send(undefined, "No valid identities are available. Add an identity in the catalog first.");
+      this.creationWizard = undefined;
+      return;
+    }
+    this.creationWizard = {
+      step: "identity",
+      identities: identities.map(identity => ({ id: identity.id, name: identity.name })).slice(0, 100)
+    };
+    await this.api("sendMessage", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      text: "Create a new agent\n\nChoose an identity:",
+      reply_markup: {
+        inline_keyboard: this.creationWizard.identities.map((identity, index) => [{
+          text: `${identity.name} (${identity.id})`.slice(0, 64),
+          callback_data: `ac_identity:${index}`
+        }])
+      }
+    });
+  }
+
+  private async finishWizardName(text: string): Promise<void> {
+    const wizard = this.creationWizard;
+    if (!wizard?.identityId) return;
+    const displayName = text.trim();
+    if (!displayName || displayName.length > 60) {
+      await this.send(undefined, "Enter an agent name of 1-60 characters, or /cancel to stop.");
+      return;
+    }
+    wizard.displayName = displayName;
+    wizard.step = "confirm";
+    const identity = wizard.identities.find(candidate => candidate.id === wizard.identityId);
+    await this.api("sendMessage", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      text: `Create agent\n\nIdentity: ${identity?.name ?? wizard.identityId} (${wizard.identityId})\nName: ${displayName}`,
+      reply_markup: {
+        inline_keyboard: [[
+          { text: "Create agent", callback_data: "ac_confirm" },
+          { text: "Cancel", callback_data: "ac_cancel" }
+        ]]
+      }
+    });
+  }
+
+  private async handleCallbackQuery(callback: TelegramCallbackQuery): Promise<void> {
+    if (String(callback.from.id) !== config.TELEGRAM_OWNER_USER_ID
+      || callback.message?.chat.id !== Number(config.TELEGRAM_OWNER_USER_ID)) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Not authorized.", show_alert: true });
+      return;
+    }
+    const data = callback.data;
+    if (data?.startsWith("ac_identity:")) {
+      const index = Number(data.slice("ac_identity:".length));
+      const wizard = this.creationWizard;
+      const identity = wizard?.identities[index];
+      if (!identity) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The identity selection expired.", show_alert: true });
+        return;
+      }
+      this.creationWizard = {
+        step: "name",
+        identities: wizard.identities,
+        identityId: identity.id
+      };
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: `Selected ${identity.name}` });
+      await this.send(undefined, `Enter the name for the new ${identity.name} agent. Example: Alex\n\nSend /cancel to stop.`);
+      return;
+    }
+    if (data === "ac_cancel") {
+      this.creationWizard = undefined;
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Cancelled" });
+      await this.send(undefined, "Agent creation cancelled.");
+      return;
+    }
+    if (data === "ac_confirm") {
+      const wizard = this.creationWizard;
+      if (wizard?.step !== "confirm" || !wizard.identityId || !wizard.displayName) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The creation request expired.", show_alert: true });
+        return;
+      }
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Creating agent..." });
+      await this.send(undefined, `Creating ${wizard.displayName}...`);
+      try {
+        const instance = await this.createAgent(wizard.identityId, wizard.displayName);
+        this.creationWizard = undefined;
+        await this.send(undefined, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
+      } catch (error) {
+        logger.error({ err: error, identityId: wizard.identityId, displayName: wizard.displayName }, "Telegram guided agent creation failed");
+        await this.send(undefined, "Could not create the agent. Check the identity and orchestrator logs.");
+      }
+      return;
+    }
+    await this.api("answerCallbackQuery", { callback_query_id: callback.id });
   }
 }

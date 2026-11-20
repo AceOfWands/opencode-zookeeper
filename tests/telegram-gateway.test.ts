@@ -72,6 +72,59 @@ afterEach(() => {
 });
 
 describe("Telegram private topics", () => {
+  it("creates an agent through the guided inline-keyboard wizard", async () => {
+    const catalog = { list: vi.fn().mockResolvedValue([
+      { id: "software-architect", name: "Software Architect" }
+    ]) };
+    const onMessage = vi.fn();
+    const createAgent = vi.fn().mockResolvedValue({
+      id: "agent-1", displayName: "Alex", identityId: "software-architect", identityVersion: "1.0"
+    });
+    const callbacks = {
+      getPendingByThread: vi.fn(), submitAnswer: vi.fn(), getPendingPermissionByThread: vi.fn(),
+      submitPermissionReply: vi.fn(), listProviderAuth: vi.fn(), authorizeProviderOAuth: vi.fn(),
+      completeProviderOAuth: vi.fn()
+    };
+    let messageId = 200;
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response(JSON.stringify({
+      ok: true, result: { message_id: messageId++ }
+    }))));
+    const gateway = new TelegramGateway(
+      { getByTopic: vi.fn() } as never, catalog as never, onMessage, createAgent, callbacks
+    );
+    await gateway.handleUpdate({
+      update_id: 1,
+      message: {
+        message_id: 200, chat: { id: 123, type: "private" },
+        from: { id: 123, is_bot: false }, text: "/create"
+      }
+    } as never);
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "query-1", from: { id: 123, is_bot: false },
+        message: { message_id: 201, chat: { id: 123, type: "private" } } as never,
+        data: "ac_identity:0"
+      }
+    } as never);
+    await gateway.handleUpdate({
+      update_id: 3,
+      message: {
+        message_id: 202, chat: { id: 123, type: "private" },
+        from: { id: 123, is_bot: false }, text: "Alex"
+      }
+    } as never);
+    await gateway.handleUpdate({
+      update_id: 3,
+      callback_query: {
+        id: "query-2", from: { id: 123, is_bot: false },
+        message: { message_id: 202, chat: { id: 123, type: "private" } } as never,
+        data: "ac_confirm"
+      }
+    } as never);
+    expect(createAgent).toHaveBeenCalledWith("software-architect", "Alex");
+  });
+
   it("routes only the configured owner in the correct private topic", async () => {
     const { gateway, onMessage, sent } = setup();
     await gateway.handleUpdate(message(7, "hello"));
