@@ -51,6 +51,7 @@ interface TelegramCallbackQuery {
 interface CachedModelList {
   instanceId: string;
   models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>;
+  searchQuery?: string;
 }
 
 interface InteractionCallbacks {
@@ -147,7 +148,7 @@ export class TelegramGateway {
         { command: "create", description: "Create a new agent" },
         { command: "identities", description: "List available identities" },
         { command: "agent_create", description: "Create an agent with explicit arguments" },
-        { command: "models", description: "List available models in an agent topic" },
+        { command: "models", description: "List or search available models in an agent topic" },
         { command: "agent_oauth", description: "Manage provider OAuth" }
       ]
     });
@@ -493,28 +494,51 @@ export class TelegramGateway {
     return cached.models;
   }
 
+  private getCachedModelSearchQuery(topicId: string, instanceId: string): string | undefined {
+    const cached = this.modelCache.get(topicId);
+    if (!cached || cached.instanceId !== instanceId) return undefined;
+    return cached.searchQuery;
+  }
+
   private cacheModels(
     topicId: string,
     instanceId: string,
-    models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>
+    models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>,
+    searchQuery?: string
   ): void {
     this.modelCache.set(topicId, {
       instanceId,
-      models
+      models,
+      searchQuery
     });
   }
 
   private formatModelPage(
     models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>,
-    page: number
+    page: number,
+    searchQuery?: string
   ): { text: string; keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+    const normalizedQuery = searchQuery?.trim().toLowerCase();
+    const visibleModels = normalizedQuery
+      ? models.filter(model => [
+          model.providerId,
+          model.providerName,
+          model.modelId,
+          model.modelName
+        ].some(value => value.toLowerCase().includes(normalizedQuery)))
+      : models;
     const start = page * this.modelPageSize;
-    const pageModels = models.slice(start, start + this.modelPageSize);
+    const pageModels = visibleModels.slice(start, start + this.modelPageSize);
+    const title = normalizedQuery
+      ? `Models matching "${searchQuery?.trim()}" (page ${page + 1})`
+      : `Available models (page ${page + 1})`;
     const text = pageModels.length
-      ? `Available models (page ${page + 1}):\n${pageModels.map(model =>
+      ? `${title}:\n${pageModels.map(model =>
         `${model.providerId}/${model.modelId} - ${model.modelName}`).join("\n")}`
-      : "No models are available.";
-    const keyboard = start + pageModels.length < models.length
+      : normalizedQuery
+        ? `No models match "${searchQuery?.trim()}".`
+        : "No models are available.";
+    const keyboard = start + pageModels.length < visibleModels.length
       ? [[{ text: "Load next page", callback_data: `amodel:${page + 1}` }]]
       : [];
     return { text, keyboard };
@@ -551,14 +575,15 @@ export class TelegramGateway {
         await this.send(topicId, "Use this command in an agent topic.");
         return;
       }
-      if (args.length !== 0) {
-        await this.send(topicId, "Usage: /models");
+      const searchQuery = args.join(" ").trim();
+      if (searchQuery.length > 100) {
+        await this.send(topicId, "Model search is limited to 100 characters.");
         return;
       }
       const models = this.getCachedModels(topicId, instance.id)
         ?? await this.callbacks.listModels(instance.id);
-      this.cacheModels(topicId, instance.id, models);
-      const page = this.formatModelPage(models, 0);
+      this.cacheModels(topicId, instance.id, models, searchQuery || undefined);
+      const page = this.formatModelPage(models, 0, searchQuery || undefined);
       if (page.keyboard.length) {
         await this.sendWithKeyboard(topicId, page.text, page.keyboard);
       } else {
@@ -812,10 +837,11 @@ export class TelegramGateway {
     await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Loading models..." });
     const cached = this.getCachedModels(topicId, instance.id);
     const models = cached ?? await this.callbacks.listModels(instance.id);
+    const searchQuery = this.getCachedModelSearchQuery(topicId, instance.id);
     if (!cached) {
-      this.cacheModels(topicId, instance.id, models);
+      this.cacheModels(topicId, instance.id, models, searchQuery);
     }
-    const result = this.formatModelPage(models, page);
+    const result = this.formatModelPage(models, page, searchQuery);
     if (result.keyboard.length) {
       await this.sendWithKeyboard(topicId, result.text, result.keyboard);
     } else {

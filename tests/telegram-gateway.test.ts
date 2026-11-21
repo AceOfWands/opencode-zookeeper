@@ -184,6 +184,21 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("searches available models by provider, ID or name", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.listModels.mockResolvedValue([
+      { providerId: "github-copilot", providerName: "GitHub Copilot", modelId: "gpt-4o", modelName: "GPT-4o" },
+      { providerId: "anthropic", providerName: "Anthropic", modelId: "claude-sonnet", modelName: "Claude Sonnet" }
+    ]);
+
+    await gateway.handleUpdate(message(7, "/models GPT") as never);
+
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: 'Models matching "GPT" (page 1):\ngithub-copilot/gpt-4o - GPT-4o'
+    }));
+  });
+
   it("loads another page of available models from the inline button", async () => {
     const { gateway, callbacks, sent } = setup();
     callbacks.listModels.mockResolvedValue(Array.from({ length: 12 }, (_, index) => ({
