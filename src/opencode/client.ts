@@ -1,6 +1,7 @@
 export interface OpenCodeSession { id: string; title?: string }
 export interface OpenCodeMessage { info?: { id?: string; role?: string }; parts?: Array<{ type?: string; text?: string }> }
-export interface OpenCodeProvider { id: string; name: string }
+export interface OpenCodeModel { id?: string; name?: string }
+export interface OpenCodeProvider { id: string; name: string; models?: Record<string, OpenCodeModel> }
 export interface OpenCodeProviderList {
   all: OpenCodeProvider[];
   connected: string[];

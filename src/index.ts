@@ -36,6 +36,7 @@ const telegram = new TelegramGateway(registry, catalog, async (instanceId, text)
   getPendingPermissionByThread: (channelId, threadTs) => manager.getPendingPermission(channelId, threadTs),
   submitPermissionReply: (permission, userId, reply) => manager.replyToPermission(permission, userId, reply),
   listProviderAuth: instanceId => manager.listProviderAuth(instanceId),
+  listModels: instanceId => manager.listModels(instanceId),
   authorizeProviderOAuth: (instanceId, providerId) => manager.authorizeProviderOAuth(instanceId, providerId),
   completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code)
 });

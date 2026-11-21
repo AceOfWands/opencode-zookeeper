@@ -199,6 +199,18 @@ export class AgentInteractionService {
     });
   }
 
+  async listModels(instanceId: string): Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>> {
+    return this.withOpenCodeClient(instanceId, async client => {
+      const providers = await client.providers();
+      return providers.all.flatMap(provider => Object.entries(provider.models ?? {}).map(([modelId, model]) => ({
+        providerId: provider.id,
+        providerName: provider.name,
+        modelId: model.id ?? modelId,
+        modelName: model.name ?? model.id ?? modelId
+      })));
+    });
+  }
+
   async authorizeProviderOAuth(instanceId: string, providerId: string): Promise<OpenCodeOAuthAuthorization> {
     return this.withOpenCodeClient(instanceId, async client => {
       const methods = await client.providerAuthMethods();

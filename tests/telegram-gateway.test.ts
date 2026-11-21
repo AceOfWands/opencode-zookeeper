@@ -49,6 +49,7 @@ function setup() {
     getPendingPermissionByThread: vi.fn(),
     submitPermissionReply: vi.fn(async () => {}),
     listProviderAuth: vi.fn(),
+    listModels: vi.fn(),
     authorizeProviderOAuth: vi.fn(),
     completeProviderOAuth: vi.fn()
   };
@@ -149,6 +150,7 @@ describe("Telegram private topics", () => {
         commands: expect.arrayContaining([
           expect.objectContaining({ command: "create" }),
           expect.objectContaining({ command: "identities" }),
+          expect.objectContaining({ command: "models" }),
           expect.objectContaining({ command: "agent_oauth" })
         ])
       })
@@ -166,6 +168,59 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("lists available models in an agent topic", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.listModels.mockResolvedValue([
+      { providerId: "github-copilot", providerName: "GitHub Copilot", modelId: "gpt-4o", modelName: "GPT-4o" },
+      { providerId: "anthropic", providerName: "Anthropic", modelId: "claude-sonnet", modelName: "Claude Sonnet" }
+    ]);
+
+    await gateway.handleUpdate(message(7, "/models") as never);
+
+    expect(callbacks.listModels).toHaveBeenCalledWith("agent-7");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: "Available models (page 1):\ngithub-copilot/gpt-4o - GPT-4o\nanthropic/claude-sonnet - Claude Sonnet"
+    }));
+  });
+
+  it("loads another page of available models from the inline button", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.listModels.mockResolvedValue(Array.from({ length: 12 }, (_, index) => ({
+      providerId: "provider",
+      providerName: "Provider",
+      modelId: `model-${index + 1}`,
+      modelName: `Model ${index + 1}`
+    })));
+
+    await gateway.handleUpdate(message(7, "/models") as never);
+
+    const initialCall = sent().find(payload => payload.text?.startsWith("Available models"));
+    expect(initialCall?.reply_markup).toEqual({
+      inline_keyboard: [[{ text: "Load next page", callback_data: "amodel:1" }]]
+    });
+
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "models-next",
+        from: { id: 123, is_bot: false },
+        message: {
+          message_id: 501,
+          message_thread_id: 7,
+          chat: { id: 123, type: "private" }
+        },
+        data: "amodel:1"
+      }
+    } as never);
+
+    expect(callbacks.listModels).toHaveBeenCalledTimes(1);
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining("Available models (page 2):\nprovider/model-11 - Model 11\nprovider/model-12 - Model 12")
+    }));
+  });
+
   it("creates an agent through the guided inline-keyboard wizard", async () => {
     const catalog = { list: vi.fn().mockResolvedValue([
       { id: "software-architect", name: "Software Architect" }
@@ -176,7 +231,7 @@ describe("Telegram private topics", () => {
     });
     const callbacks = {
       getPendingByThread: vi.fn(), submitAnswer: vi.fn(), getPendingPermissionByThread: vi.fn(),
-      submitPermissionReply: vi.fn(), listProviderAuth: vi.fn(), authorizeProviderOAuth: vi.fn(),
+      submitPermissionReply: vi.fn(), listProviderAuth: vi.fn(), listModels: vi.fn(), authorizeProviderOAuth: vi.fn(),
       completeProviderOAuth: vi.fn()
     };
     let messageId = 200;

@@ -66,6 +66,10 @@ export class AgentManager {
     return this.interactions.listProviderAuth(instanceId);
   }
 
+  async listModels(instanceId: string): Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>> {
+    return this.interactions.listModels(instanceId);
+  }
+
   async authorizeProviderOAuth(instanceId: string, providerId: string): Promise<OpenCodeOAuthAuthorization> {
     return this.interactions.authorizeProviderOAuth(instanceId, providerId);
   }

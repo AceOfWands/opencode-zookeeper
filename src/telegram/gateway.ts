@@ -12,6 +12,7 @@ import type {
 } from "../opencode/client.js";
 import { AudioTranscriber } from "./audio-transcriber.js";
 import { renderTelegramHtml } from "./markdown.js";
+import { LRUCache } from "lru-cache";
 
 interface TelegramFile {
   file_id: string;
@@ -47,12 +48,18 @@ interface TelegramCallbackQuery {
   data?: string;
 }
 
+interface CachedModelList {
+  instanceId: string;
+  models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>;
+}
+
 interface InteractionCallbacks {
   getPendingByThread: (topicId: string, messageId: string) => PendingAgentQuestion | undefined;
   submitAnswer: (question: PendingAgentQuestion, userId: string, text: string) => Promise<void>;
   getPendingPermissionByThread: (topicId: string, messageId: string) => PendingAgentPermission | undefined;
   submitPermissionReply: (permission: PendingAgentPermission, userId: string, reply: OpenCodePermissionReply) => Promise<void>;
   listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
+  listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
   completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
 }
@@ -85,6 +92,12 @@ export class TelegramGateway {
     selections: string[][];
   }>();
   private readonly permissionWidgets = new Map<number, OpenCodePermissionRequest>();
+  private readonly modelPageSize = 10;
+  private readonly modelCacheTtlMs = 5 * 60 * 1000;
+  private readonly modelCache = new LRUCache<string, CachedModelList>({
+    max: 100,
+    ttl: this.modelCacheTtlMs
+  });
   private creationWizard?: {
     step: "identity" | "name" | "confirm";
     identities: Array<{ id: string; name: string }>;
@@ -134,6 +147,7 @@ export class TelegramGateway {
         { command: "create", description: "Create a new agent" },
         { command: "identities", description: "List available identities" },
         { command: "agent_create", description: "Create an agent with explicit arguments" },
+        { command: "models", description: "List available models in an agent topic" },
         { command: "agent_oauth", description: "Manage provider OAuth" }
       ]
     });
@@ -472,6 +486,40 @@ export class TelegramGateway {
     }
   }
 
+  private getCachedModels(topicId: string, instanceId: string):
+    Array<{ providerId: string; providerName: string; modelId: string; modelName: string }> | undefined {
+    const cached = this.modelCache.get(topicId);
+    if (!cached || cached.instanceId !== instanceId) return undefined;
+    return cached.models;
+  }
+
+  private cacheModels(
+    topicId: string,
+    instanceId: string,
+    models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>
+  ): void {
+    this.modelCache.set(topicId, {
+      instanceId,
+      models
+    });
+  }
+
+  private formatModelPage(
+    models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>,
+    page: number
+  ): { text: string; keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+    const start = page * this.modelPageSize;
+    const pageModels = models.slice(start, start + this.modelPageSize);
+    const text = pageModels.length
+      ? `Available models (page ${page + 1}):\n${pageModels.map(model =>
+        `${model.providerId}/${model.modelId} - ${model.modelName}`).join("\n")}`
+      : "No models are available.";
+    const keyboard = start + pageModels.length < models.length
+      ? [[{ text: "Load next page", callback_data: `amodel:${page + 1}` }]]
+      : [];
+    return { text, keyboard };
+  }
+
   private async handleCommand(topicId: string | undefined, text: string): Promise<void> {
     const [commandWithBot, ...args] = text.trim().split(/\s+/);
     const command = commandWithBot?.split("@")[0];
@@ -497,6 +545,25 @@ export class TelegramGateway {
       await this.send(topicId, `Creating ${displayName}...`);
       const instance = await this.createAgent(identityId, displayName);
       await this.send(topicId, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
+    } else if (command === "/models") {
+      const instance = topicId && this.registry.getByTopic(topicId);
+      if (!instance) {
+        await this.send(topicId, "Use this command in an agent topic.");
+        return;
+      }
+      if (args.length !== 0) {
+        await this.send(topicId, "Usage: /models");
+        return;
+      }
+      const models = this.getCachedModels(topicId, instance.id)
+        ?? await this.callbacks.listModels(instance.id);
+      this.cacheModels(topicId, instance.id, models);
+      const page = this.formatModelPage(models, 0);
+      if (page.keyboard.length) {
+        await this.sendWithKeyboard(topicId, page.text, page.keyboard);
+      } else {
+        await this.send(topicId, page.text);
+      }
     } else if (command === "/agent_oauth") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {
@@ -731,6 +798,31 @@ export class TelegramGateway {
         await this.send(topicId, "I could not submit that permission decision. The request remains pending.");
       }
     }
+  private async handleModelsPageCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+    const page = Number(callback.data?.slice("amodel:".length));
+    if (!Number.isSafeInteger(page) || page < 1) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid models page.", show_alert: true });
+      return;
+    }
+    const instance = this.registry.getByTopic(topicId);
+    if (!instance) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This agent topic is no longer available.", show_alert: true });
+      return;
+    }
+    await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Loading models..." });
+    const cached = this.getCachedModels(topicId, instance.id);
+    const models = cached ?? await this.callbacks.listModels(instance.id);
+    if (!cached) {
+      this.cacheModels(topicId, instance.id, models);
+    }
+    const result = this.formatModelPage(models, page);
+    if (result.keyboard.length) {
+      await this.sendWithKeyboard(topicId, result.text, result.keyboard);
+    } else {
+      await this.send(topicId, result.text);
+    }
+  }
+
   private async handleCallbackQuery(callback: TelegramCallbackQuery): Promise<void> {
     if (String(callback.from.id) !== config.TELEGRAM_OWNER_USER_ID
       || callback.message?.chat.id !== Number(config.TELEGRAM_OWNER_USER_ID)) {
@@ -741,6 +833,10 @@ export class TelegramGateway {
     const topicId = callback.message?.message_thread_id === undefined
       ? undefined
       : String(callback.message.message_thread_id);
+    if (topicId && data?.startsWith("amodel:")) {
+      await this.handleModelsPageCallback(callback, topicId);
+      return;
+    }
     if (topicId && data?.startsWith("aq:")) {
       await this.handleQuestionOptionCallback(callback, topicId);
       return;
