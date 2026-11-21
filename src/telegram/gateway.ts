@@ -11,6 +11,7 @@ import type {
   OpenCodeProvider, OpenCodeQuestionRequest
 } from "../opencode/client.js";
 import { AudioTranscriber } from "./audio-transcriber.js";
+import { renderTelegramHtml } from "./markdown.js";
 
 interface TelegramFile {
   file_id: string;
@@ -199,12 +200,27 @@ export class TelegramGateway {
   private async send(topicId: string | undefined, text: string, replyTo?: number): Promise<number> {
     let firstId: number | undefined;
     for (const chunk of splitText(text)) {
-      const message = await this.api<{ message_id: number }>("sendMessage", {
+      const payload = {
         chat_id: config.TELEGRAM_OWNER_USER_ID,
         ...(topicId ? { message_thread_id: Number(topicId) } : {}),
         text: chunk,
         ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {})
-      });
+      };
+      let message: { message_id: number };
+      if (config.TELEGRAM_MESSAGE_FORMAT_MODE === "markdown") {
+        try {
+          message = await this.api<{ message_id: number }>("sendMessage", {
+            ...payload,
+            text: renderTelegramHtml(chunk),
+            parse_mode: "HTML"
+          });
+        } catch (error) {
+          logger.warn({ err: error, topicId }, "Telegram rich-text rendering failed; retrying as plain text");
+          message = await this.api<{ message_id: number }>("sendMessage", payload);
+        }
+      } else {
+        message = await this.api<{ message_id: number }>("sendMessage", payload);
+      }
       if (!Number.isSafeInteger(message.message_id) || message.message_id <= 0) {
         throw new Error("Telegram did not return a valid message ID");
       }
@@ -220,13 +236,28 @@ export class TelegramGateway {
     keyboard: Array<Array<{ text: string; callback_data: string }>>,
     replyTo?: number
   ): Promise<number> {
-    const message = await this.api<{ message_id: number }>("sendMessage", {
+    const payload = {
       chat_id: config.TELEGRAM_OWNER_USER_ID,
       message_thread_id: Number(topicId),
       text: text.slice(0, MAX_MESSAGE_LENGTH),
       ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {}),
       reply_markup: { inline_keyboard: keyboard }
-    });
+    };
+    let message: { message_id: number };
+    if (config.TELEGRAM_MESSAGE_FORMAT_MODE === "markdown") {
+      try {
+        message = await this.api<{ message_id: number }>("sendMessage", {
+          ...payload,
+          text: renderTelegramHtml(payload.text),
+          parse_mode: "HTML"
+        });
+      } catch (error) {
+        logger.warn({ err: error, topicId }, "Telegram rich-text rendering failed; retrying as plain text");
+        message = await this.api<{ message_id: number }>("sendMessage", payload);
+      }
+    } else {
+      message = await this.api<{ message_id: number }>("sendMessage", payload);
+    }
     if (!Number.isSafeInteger(message.message_id) || message.message_id <= 0) {
       throw new Error("Telegram did not return a valid message ID");
     }

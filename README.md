@@ -162,6 +162,8 @@ The web console at `/` shows agent runtime statuses and keeps them up to date ov
 
 Incoming messages in the owner's mapped private-chat topics are routed to the corresponding OpenCode session. Bot messages and message edits are ignored. Outgoing responses are posted in the same topic. Each topic maps to one agent instance; agents do not communicate with one another. Voice and audio files are transcribed when the transcription API is configured; Telegram's hosted Bot API limits downloads to 20 MB.
 
+Assistant replies support Telegram rich text by default. `TELEGRAM_MESSAGE_FORMAT_MODE=markdown` renders headings, bold, italics, strikethrough, inline/code blocks, links and lists. Set it to `raw` to send the original plain text without Telegram markup. Rendering failures fall back to plain text automatically.
+
 
 
 OpenCode `question.asked` events are posted to the agent's topic with inline choice buttons. Tap an option to submit it; for multiple selections use the buttons, then tap Done. If an identity allows a custom answer, use Enter custom answer and reply to the question message. For text replies, listed choices can still be sent by label or number. For multiple questions, send one answer per line, and separate multiple selections with semicolons. The orchestrator submits these answers to the pending OpenCode question rather than treating them as a new prompt.

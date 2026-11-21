@@ -34,6 +34,7 @@ const EnvSchema = z.object({
     value => typeof value === "string" && value.trim() === "" ? undefined : value,
     z.string().regex(/^[1-9]\d*$/).optional()
   ),
+  TELEGRAM_MESSAGE_FORMAT_MODE: z.enum(["markdown", "raw"]).default("markdown"),
   TRANSCRIPTION_API_KEY: optionalEnvString,
   TRANSCRIPTION_API_BASE_URL: z.preprocess(
     value => typeof value === "string" && value.trim() === "" ? undefined : value,

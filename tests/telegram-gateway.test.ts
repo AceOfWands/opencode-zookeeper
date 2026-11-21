@@ -16,6 +16,7 @@ const originalToken = config.TELEGRAM_BOT_TOKEN;
 const originalOwner = config.TELEGRAM_OWNER_USER_ID;
 const originalTranscriptionKey = config.TRANSCRIPTION_API_KEY;
 const originalTranscriptionUrl = config.TRANSCRIPTION_API_BASE_URL;
+const originalMessageFormatMode = config.TELEGRAM_MESSAGE_FORMAT_MODE;
 
 function message(topic: number, text: string, extra: Record<string, unknown> = {}) {
   return {
@@ -61,6 +62,7 @@ beforeEach(() => {
   offsets.clear();
   config.TELEGRAM_BOT_TOKEN = "test-token";
   config.TELEGRAM_OWNER_USER_ID = "123";
+  config.TELEGRAM_MESSAGE_FORMAT_MODE = "markdown";
 });
 
 afterEach(() => {
@@ -68,6 +70,7 @@ afterEach(() => {
   config.TELEGRAM_OWNER_USER_ID = originalOwner;
   config.TRANSCRIPTION_API_KEY = originalTranscriptionKey;
   config.TRANSCRIPTION_API_BASE_URL = originalTranscriptionUrl;
+  config.TELEGRAM_MESSAGE_FORMAT_MODE = originalMessageFormatMode;
   vi.unstubAllGlobals();
 });
 
@@ -224,9 +227,39 @@ describe("Telegram private topics", () => {
     await gateway.handleUpdate(message(99, "unknown"));
     expect(onMessage.mock.calls).toEqual([["agent-7", "hello"], ["agent-8", "second"]]);
     expect(sent()).toEqual([
-      { chat_id: "123", message_thread_id: 7, text: "response: hello" },
-      { chat_id: "123", message_thread_id: 8, text: "response: second" }
+      { chat_id: "123", message_thread_id: 7, text: "response: hello", parse_mode: "HTML" },
+      { chat_id: "123", message_thread_id: 8, text: "response: second", parse_mode: "HTML" }
     ]);
+  });
+
+  it("sends plain text when Telegram rich text mode is disabled", async () => {
+    config.TELEGRAM_MESSAGE_FORMAT_MODE = "raw";
+    const { gateway, onMessage, sent } = setup();
+    onMessage.mockResolvedValueOnce("**bold** and `code`");
+    await gateway.handleUpdate(message(7, "hello"));
+    expect(sent()).toContainEqual({
+      chat_id: "123",
+      message_thread_id: 7,
+      text: "**bold** and `code`"
+    });
+  });
+
+  it("falls back to plain text when Telegram rejects rich text", async () => {
+    const { gateway, onMessage, fetchMock, sent } = setup();
+    onMessage.mockResolvedValueOnce("<tag> & **bold**");
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body));
+      if (payload.parse_mode === "HTML") {
+        return new Response(JSON.stringify({ ok: false, description: "Bad Request: can't parse entities" }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 101 } }), { status: 200 });
+    });
+    await gateway.handleUpdate(message(7, "hello"));
+    expect(sent()).toContainEqual({
+      chat_id: "123",
+      message_thread_id: 7,
+      text: "<tag> & **bold**"
+    });
   });
 
   it("routes replies to the exact pending question or permission, not to the prompt", async () => {
