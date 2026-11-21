@@ -6,7 +6,7 @@ import { IdentityProvisioner } from "./identity/provisioner.js";
 import { AgentRegistry } from "./agents/registry.js";
 import { AgentManager } from "./agents/manager.js";
 import { DockerRuntime } from "./runtime/docker-runtime.js";
-import { SlackGateway } from "./slack/gateway.js";
+import { TelegramGateway } from "./telegram/gateway.js";
 import { AgentScheduler } from "./scheduler.js";
 import { buildHttpServer } from "./http/server.js";
 import { closeDatabase } from "./db.js";
@@ -27,11 +27,10 @@ try {
 const registry = new AgentRegistry();
 const runtime = new DockerRuntime();
 let manager!: AgentManager;
-const slack = new SlackGateway(registry, catalog, async (instanceId, text, channelId, threadTs) => {
-  return await manager.sendMessage(instanceId, text, threadTs);
+const telegram = new TelegramGateway(registry, catalog, async (instanceId, text) => {
+  return await manager.sendMessage(instanceId, text);
 }, (identityId, displayName) => manager.create(identityId, displayName),
-channelId => manager.stopByChannel(channelId),
-channelId => manager.destroyByChannel(channelId), {
+{
   getPendingByThread: (channelId, threadTs) => manager.getPendingQuestion(channelId, threadTs),
   submitAnswer: (question, userId, text) => manager.replyToQuestion(question, userId, text),
   getPendingPermissionByThread: (channelId, threadTs) => manager.getPendingPermission(channelId, threadTs),
@@ -40,20 +39,20 @@ channelId => manager.destroyByChannel(channelId), {
   authorizeProviderOAuth: (instanceId, providerId) => manager.authorizeProviderOAuth(instanceId, providerId),
   completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code)
 });
-manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, slack, environmentSecrets);
+manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, telegram, environmentSecrets);
 
-await slack.start();
 const server = buildHttpServer(catalog, manager, registry, environmentSecrets);
 await server.listen({ port: config.PORT, host: "0.0.0.0" });
 logger.info({ port: config.PORT, runtime: config.CONTAINER_RUNTIME }, "Orchestrator HTTP API listening");
 
+await telegram.start();
 await manager.recover();
 const stopWatchingContainerEvents = runtime.watchEvents(update => {
   if (registry.updateContainerStatus(update.containerId, update.status)) {
     logger.info({ containerId: update.containerId, status: update.status }, "Updated agent status from Docker event");
   }
 }, () => manager.reconcileContainerStatuses());
-const scheduler = new AgentScheduler(manager, registry, slack);
+const scheduler = new AgentScheduler(manager, registry, telegram);
 scheduler.start();
 
 async function shutdown(signal: string) {
@@ -61,7 +60,7 @@ async function shutdown(signal: string) {
   scheduler.stop();
   stopWatchingContainerEvents();
   await server.close();
-  await slack.stop();
+  await telegram.stop();
   secretVault?.close();
   closeDatabase();
   process.exit(0);

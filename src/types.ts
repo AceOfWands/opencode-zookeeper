@@ -63,7 +63,7 @@ export interface AgentInstance {
   status: AgentStatus;
   containerId?: string;
   containerName: string;
-  slackChannelId?: string;
+  telegramTopicId?: string;
   opencodeUrl?: string;
   createdAt: string;
 }

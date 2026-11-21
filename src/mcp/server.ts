@@ -24,23 +24,23 @@ export function registerAgentMcpServer(
     const server = new McpServer({ name: "opencode-zookeeper", version: "0.1.0" });
     if (capabilities.files) {
       server.registerTool("zookeeper-send-file", {
-        title: "Send file to Slack",
-        description: "Upload a file from this agent's /workspace directory to its own Slack channel.",
+        title: "Send file to Telegram",
+        description: "Upload a file from this agent's /workspace directory to its own Telegram topic.",
         inputSchema: {
           path: z.string().min(1).max(1024)
             .describe("File path relative to /workspace, or an absolute path inside /workspace."),
-          comment: z.string().max(3000).optional()
+          comment: z.string().max(1024).optional()
             .describe("Optional message to include with the file.")
         }
       }, async ({ path, comment }) => {
         try {
-          await manager.sendSlackFile(token, path, comment);
-          return { content: [{ type: "text", text: `Uploaded ${path} to this agent's Slack channel.` }] };
+          await manager.sendTelegramFile(token, path, comment);
+          return { content: [{ type: "text", text: `Uploaded ${path} to this agent's Telegram topic.` }] };
         } catch (error) {
-          logger.error({ err: error, agentId: token, path }, "MCP Slack file upload failed");
+          logger.error({ err: error, agentId: token, path }, "MCP Telegram file upload failed");
           return {
             isError: true,
-            content: [{ type: "text", text: error instanceof Error ? error.message : "Slack file upload failed" }]
+            content: [{ type: "text", text: error instanceof Error ? error.message : "Telegram file upload failed" }]
           };
         }
       });

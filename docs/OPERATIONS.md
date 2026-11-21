@@ -26,9 +26,9 @@ The socket mount grants near-root control over the host. A read-only bind mount 
 
 Set `CONTAINER_RUNTIME=podman` for diagnostics/documentation, but the implementation uses Dockerode against the Docker-compatible API socket. Podman compatibility is not a separate implementation. Validate all used API operations with your Podman version.
 
-## Slack channel provisioning
+## Telegram topic provisioning
 
-The app creates a private channel and invites the configured owner and bot. Slack scopes and events must be enabled and the app reinstalled. Slack may reject channel names that already exist or contain unsupported characters; generated names include a short instance suffix.
+Enable private-chat topics in BotFather and start the bot from the configured owner's account before creating agents. The bot creates one topic for each new instance. Topic creation failures abort provisioning; deleting an instance deletes its topic and messages. The orchestrator uses long polling, so no webhook may be configured and only one process should use the bot token. Existing Slack instances retain their workspaces and sessions but do not receive Telegram topics or Slack messaging. Startup removes the old Slack channel ID column and index from existing databases; back up the database first if those IDs are needed. Existing question and permission records are preserved and may retain old channel identifiers.
 
 ## Agent startup and user data
 

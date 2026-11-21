@@ -29,14 +29,13 @@ CREATE TABLE IF NOT EXISTS agent_instances (
   container_name TEXT NOT NULL,
   workspace_path TEXT NOT NULL,
   state_path TEXT NOT NULL,
-  slack_channel_id TEXT,
+  telegram_topic_id TEXT,
   opencode_url TEXT,
   opencode_password TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   FOREIGN KEY(identity_id, identity_version) REFERENCES identities(id, version)
 );
-CREATE INDEX IF NOT EXISTS idx_instances_channel ON agent_instances(slack_channel_id);
 CREATE TABLE IF NOT EXISTS agent_questions (
   agent_id TEXT NOT NULL,
   question_id TEXT NOT NULL,
@@ -77,6 +76,22 @@ const instanceColumns = db.prepare("PRAGMA table_info(agent_instances)").all() a
 if (!instanceColumns.some(column => column.name === "opencode_password")) {
   db.exec("ALTER TABLE agent_instances ADD COLUMN opencode_password TEXT");
 }
+if (!instanceColumns.some(column => column.name === "telegram_topic_id")) {
+  db.exec("ALTER TABLE agent_instances ADD COLUMN telegram_topic_id TEXT");
+}
+if (instanceColumns.some(column => column.name === "slack_channel_id")) {
+  db.transaction(() => {
+    db.exec("DROP INDEX IF EXISTS idx_instances_channel");
+    db.exec("ALTER TABLE agent_instances DROP COLUMN slack_channel_id");
+  })();
+}
+db.exec(`
+CREATE UNIQUE INDEX IF NOT EXISTS idx_instances_telegram_topic ON agent_instances(telegram_topic_id);
+CREATE TABLE IF NOT EXISTS telegram_polling_offsets (
+  bot_id TEXT PRIMARY KEY,
+  next_offset INTEGER NOT NULL
+);
+`);
 
 export function closeDatabase(): void {
   db.close();

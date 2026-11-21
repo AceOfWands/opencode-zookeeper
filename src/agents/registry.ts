@@ -31,13 +31,13 @@ export class AgentRegistry {
 
   create(input: {
     id: string; identityId: string; identityVersion: string; displayName: string; containerName: string;
-    workspacePath: string; statePath: string; channelId?: string;
+    workspacePath: string; statePath: string; topicId?: string;
   }): void {
     const now = new Date().toISOString();
     db.prepare(`INSERT INTO agent_instances
-      (id,identity_id,identity_version,display_name,status,container_name,workspace_path,state_path,slack_channel_id,created_at,updated_at)
+      (id,identity_id,identity_version,display_name,status,container_name,workspace_path,state_path,telegram_topic_id,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(input.id, input.identityId, input.identityVersion, input.displayName,
-      "provisioning", input.containerName, input.workspacePath, input.statePath, input.channelId ?? null, now, now);
+      "provisioning", input.containerName, input.workspacePath, input.statePath, input.topicId ?? null, now, now);
     this.events.emit("change");
   }
 
@@ -55,11 +55,11 @@ export class AgentRegistry {
     return saved.opencode_password;
   }
 
-  update(id: string, fields: Partial<Pick<AgentInstance, "status" | "containerId" | "slackChannelId" | "opencodeUrl">>): void {
+  update(id: string, fields: Partial<Pick<AgentInstance, "status" | "containerId" | "opencodeUrl">>): void {
     const columns: string[] = [];
     const values: unknown[] = [];
     for (const [key, value] of Object.entries(fields)) {
-      const column = ({ status: "status", containerId: "container_id", slackChannelId: "slack_channel_id", opencodeUrl: "opencode_url" } as const)[key as keyof typeof fields];
+      const column = ({ status: "status", containerId: "container_id", opencodeUrl: "opencode_url" } as const)[key as keyof typeof fields];
       if (column) { columns.push(`${column} = ?`); values.push(value ?? null); }
     }
     if (!columns.length) return;
@@ -81,8 +81,8 @@ export class AgentRegistry {
     const row = db.prepare("SELECT * FROM agent_instances WHERE id = ?").get(id) as Record<string, unknown> | undefined;
     return row ? this.map(row) : undefined;
   }
-  getByChannel(channelId: string): AgentInstance | undefined {
-    const row = db.prepare("SELECT * FROM agent_instances WHERE slack_channel_id = ?").get(channelId) as Record<string, unknown> | undefined;
+  getByTopic(topicId: string): AgentInstance | undefined {
+    const row = db.prepare("SELECT * FROM agent_instances WHERE telegram_topic_id = ?").get(topicId) as Record<string, unknown> | undefined;
     return row ? this.map(row) : undefined;
   }
   list(): AgentInstance[] {
@@ -102,7 +102,7 @@ export class AgentRegistry {
       displayName: String(row.display_name), status: row.status,
       containerId: row.container_id ? String(row.container_id) : undefined,
       containerName: String(row.container_name),
-      slackChannelId: row.slack_channel_id ? String(row.slack_channel_id) : undefined,
+      telegramTopicId: row.telegram_topic_id ? String(row.telegram_topic_id) : undefined,
       opencodeUrl: row.opencode_url ? String(row.opencode_url) : undefined,
       createdAt: String(row.created_at)
     };

@@ -260,7 +260,7 @@ export default function App() {
   };
 
   const handleDeleteAgent = async (agent: AgentStatus) => {
-    if (!window.confirm(`Delete agent "${agent.displayName}"? Its container (if present), Slack channel, and local data will also be removed.`)) return;
+    if (!window.confirm(`Delete agent "${agent.displayName}"? Its container (if present), Telegram topic and its messages, and local data will also be removed.`)) return;
     setDeletingAgentId(agent.id);
     closeSnackbar();
     try {

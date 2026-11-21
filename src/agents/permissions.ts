@@ -66,7 +66,7 @@ export class AgentPermissionRegistry {
     const result = db.prepare(`UPDATE agent_permissions SET thread_ts = ?, updated_at = ?
       WHERE agent_id = ? AND permission_id = ? AND status = 'pending' AND thread_ts IS NULL`)
       .run(threadTs, new Date().toISOString(), agentId, permissionId);
-    if (result.changes !== 1) throw new Error("Could not save the Slack thread for the pending permission");
+    if (result.changes !== 1) throw new Error("Could not save the message ID for the pending permission");
   }
 
   claim(agentId: string, permissionId: string): PendingAgentPermission | undefined {

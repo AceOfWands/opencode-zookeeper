@@ -44,7 +44,7 @@ describe("OpenCode question flow", () => {
     );
   });
 
-  it("maps numbered and semicolon-separated Slack replies to option labels", () => {
+  it("maps numbered and semicolon-separated replies to option labels", () => {
     const request = {
       id: "q-1",
       sessionID: "s-1",

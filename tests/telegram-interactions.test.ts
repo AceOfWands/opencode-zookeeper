@@ -1,0 +1,93 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+const originalDatabasePath = process.env.DATABASE_PATH;
+const originalToken = process.env.TELEGRAM_BOT_TOKEN;
+const originalOwner = process.env.TELEGRAM_OWNER_USER_ID;
+let root: string | undefined;
+let closeDatabase: (() => void) | undefined;
+let stopWatcher: (() => void) | undefined;
+
+afterEach(async () => {
+  stopWatcher?.();
+  await new Promise(resolve => setImmediate(resolve));
+  closeDatabase?.();
+  vi.unstubAllGlobals();
+  vi.resetModules();
+  if (originalDatabasePath === undefined) delete process.env.DATABASE_PATH;
+  else process.env.DATABASE_PATH = originalDatabasePath;
+  if (originalToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+  else process.env.TELEGRAM_BOT_TOKEN = originalToken;
+  if (originalOwner === undefined) delete process.env.TELEGRAM_OWNER_USER_ID;
+  else process.env.TELEGRAM_OWNER_USER_ID = originalOwner;
+  if (root) await rm(root, { recursive: true, force: true });
+  root = undefined;
+  closeDatabase = undefined;
+  stopWatcher = undefined;
+});
+
+it("persists and resolves Telegram question and permission replies against the agent session", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "telegram-interactions-"));
+  process.env.DATABASE_PATH = path.join(root, "db.sqlite");
+  process.env.TELEGRAM_BOT_TOKEN = "test-token";
+  process.env.TELEGRAM_OWNER_USER_ID = "123";
+  vi.resetModules();
+  const [{ config }, { closeDatabase: close }, { AgentRegistry }, { AgentInteractionService }, { AgentActivityCoordinator }] =
+    await Promise.all([
+      import("../src/config.js"), import("../src/db.js"), import("../src/agents/registry.js"),
+      import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+    ]);
+  closeDatabase = close;
+  config.instanceRoot = root;
+  const registry = new AgentRegistry();
+  registry.registerIdentity({ id: "identity", version: "1", name: "Identity", root, fingerprint: "test" });
+  registry.create({
+    id: "agent", identityId: "identity", identityVersion: "1", displayName: "Agent",
+    containerName: "container", workspacePath: root, statePath: root, topicId: "77"
+  });
+  registry.update("agent", { status: "running", containerId: "container", opencodeUrl: "http://opencode" });
+  await mkdir(path.join(root, "agent"), { recursive: true });
+  await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+    identityFingerprint: "test", sessionId: "session"
+  }));
+  const telegram = {
+    postQuestion: vi.fn().mockResolvedValue("501"),
+    postPermission: vi.fn().mockResolvedValue("502")
+  };
+  const service = new AgentInteractionService(registry, telegram as never, new AgentActivityCoordinator(), vi.fn());
+  const fetchMock = vi.fn().mockImplementation(async () => new Response("true", { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  const client = {
+    async *events(signal: AbortSignal) {
+      yield { type: "question.asked", properties: {
+        id: "question", sessionID: "session", questions: [{ question: "Continue?", options: [{ label: "Yes" }] }]
+      } };
+      yield { type: "permission.asked", properties: {
+        id: "permission", sessionID: "session", permission: "write", patterns: ["file"], always: ["file"], metadata: {}
+      } };
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    }
+  };
+  service.startOpenCodeEventWatcher("agent", client as never, "session");
+  stopWatcher = () => service.stopOpenCodeEventWatcher("agent");
+  await vi.waitFor(() => expect(service.getPendingPermission("77", "502")).toBeDefined());
+
+  const question = service.getPendingQuestion("77", "501");
+  const permission = service.getPendingPermission("77", "502");
+  expect(question).toBeDefined();
+  expect(permission).toBeDefined();
+  expect(service.getPendingQuestion("78", "501")).toBeUndefined();
+  await expect(service.replyToQuestion(question!, "456", "1")).rejects.toThrow("Telegram owner");
+  await service.replyToQuestion(question!, "123", "1");
+  await service.replyToPermission(permission!, "123", "always");
+  expect(service.getPendingQuestion("77", "501")).toBeUndefined();
+  expect(service.getPendingPermission("77", "502")).toBeUndefined();
+  expect(fetchMock).toHaveBeenCalledWith(
+    "http://opencode/question/question/reply", expect.objectContaining({ body: JSON.stringify({ answers: [["Yes"]] }) })
+  );
+  expect(fetchMock).toHaveBeenCalledWith(
+    "http://opencode/session/session/permissions/permission", expect.objectContaining({ body: JSON.stringify({ response: "always" }) })
+  );
+});

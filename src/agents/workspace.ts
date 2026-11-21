@@ -10,9 +10,9 @@ import type { IdentityEnvironmentSecrets } from "../identity/environment-secrets
 import { formatGitSshCommand } from "../identity/provisioner.js";
 import type { ContainerRuntime, BindMount } from "../runtime/container-runtime.js";
 import type { AgentRegistry } from "./registry.js";
-import type { SlackGateway } from "../slack/gateway.js";
+import type { TelegramGateway } from "../telegram/gateway.js";
 
-const MAX_SLACK_FILE_SIZE = 50 * 1024 * 1024;
+const MAX_TELEGRAM_FILE_SIZE = 50 * 1024 * 1024;
 export type GitRepositoryAction = "update" | "push" | "checkout" | "branches";
 
 export interface AgentToolCapabilities {
@@ -34,14 +34,14 @@ export class AgentWorkspaceService {
   constructor(
     private readonly runtime: ContainerRuntime,
     private readonly registry: AgentRegistry,
-    private readonly slack: SlackGateway,
+    private readonly telegram: TelegramGateway,
     private readonly environmentSecrets: IdentityEnvironmentSecrets
   ) {}
 
-  async sendSlackFile(id: string, requestedPath: string, comment?: string): Promise<void> {
+  async sendTelegramFile(id: string, requestedPath: string, comment?: string): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
-    if (!instance.slackChannelId) throw new Error("Agent has no Slack channel");
+    if (!instance.telegramTopicId) throw new Error("Agent has no Telegram topic");
     if (instance.status !== "running" && instance.status !== "idle") {
       throw new Error("Agent must be running to send files");
     }
@@ -79,8 +79,8 @@ export class AgentWorkspaceService {
     try {
       handle = await fs.open(realFilePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
       const stat = await handle.stat();
-      if (!stat.isFile()) throw new Error("Only regular files can be sent to Slack");
-      if (stat.size > MAX_SLACK_FILE_SIZE) throw new Error("Slack file exceeds the 50 MB limit");
+      if (!stat.isFile()) throw new Error("Only regular files can be sent to Telegram");
+      if (stat.size > MAX_TELEGRAM_FILE_SIZE) throw new Error("Telegram file exceeds the 50 MB limit");
 
       let openedInsideWorkspace = false;
       try {
@@ -109,10 +109,10 @@ export class AgentWorkspaceService {
       }
 
       const content = await handle.readFile();
-      if (content.byteLength > MAX_SLACK_FILE_SIZE) throw new Error("Slack file exceeds the 50 MB limit");
+      if (content.byteLength > MAX_TELEGRAM_FILE_SIZE) throw new Error("Telegram file exceeds the 50 MB limit");
 
-      await this.slack.uploadFile(
-        instance.slackChannelId,
+      await this.telegram.uploadFile(
+        instance.telegramTopicId,
         path.basename(realFilePath).replace(/[\r\n]/g, "_"),
         content,
         comment

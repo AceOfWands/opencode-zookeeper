@@ -1,0 +1,422 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { config } from "../src/config.js";
+import { TelegramGateway } from "../src/telegram/gateway.js";
+
+const offsets = vi.hoisted(() => new Map<string, number>());
+vi.mock("../src/db.js", () => ({
+  db: {
+    prepare: () => ({
+      get: (botId: string) => offsets.has(botId) ? { next_offset: offsets.get(botId) } : undefined,
+      run: (botId: string, offset: number) => offsets.set(botId, offset)
+    })
+  }
+}));
+
+const originalToken = config.TELEGRAM_BOT_TOKEN;
+const originalOwner = config.TELEGRAM_OWNER_USER_ID;
+const originalTranscriptionKey = config.TRANSCRIPTION_API_KEY;
+const originalTranscriptionUrl = config.TRANSCRIPTION_API_BASE_URL;
+const originalMessageFormatMode = config.TELEGRAM_MESSAGE_FORMAT_MODE;
+
+function message(topic: number, text: string, extra: Record<string, unknown> = {}) {
+  return {
+    update_id: 1,
+    message: {
+      message_id: 10, message_thread_id: topic,
+      chat: { id: 123, type: "private" }, from: { id: 123, is_bot: false },
+      text, ...extra
+    }
+  };
+}
+
+function setup() {
+  let messageId = 100;
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+    new Response(JSON.stringify({ ok: true, result: { message_id: messageId++ } }), {
+      status: 200, headers: { "content-type": "application/json" }
+    }));
+  vi.stubGlobal("fetch", fetchMock);
+  const registry = {
+    getByTopic: vi.fn((id: string) => id === "7"
+      ? { id: "agent-7", displayName: "Agent", status: "running" }
+      : id === "8" ? { id: "agent-8", displayName: "Other", status: "idle" } : undefined)
+  };
+  const onMessage = vi.fn(async (_id: string, text: string) => `response: ${text}`);
+  const callbacks = {
+    getPendingByThread: vi.fn(),
+    submitAnswer: vi.fn(async () => {}),
+    getPendingPermissionByThread: vi.fn(),
+    submitPermissionReply: vi.fn(async () => {}),
+    listProviderAuth: vi.fn(),
+    authorizeProviderOAuth: vi.fn(),
+    completeProviderOAuth: vi.fn()
+  };
+  const gateway = new TelegramGateway(registry as never, { list: vi.fn().mockResolvedValue([]) } as never,
+    onMessage, vi.fn() as never, callbacks);
+  const sent = () => fetchMock.mock.calls.map(([, options]) =>
+    options?.body instanceof FormData ? options.body : JSON.parse(String(options?.body)));
+  return { gateway, registry, onMessage, callbacks, fetchMock, sent };
+}
+
+beforeEach(() => {
+  offsets.clear();
+  config.TELEGRAM_BOT_TOKEN = "test-token";
+  config.TELEGRAM_OWNER_USER_ID = "123";
+  config.TELEGRAM_MESSAGE_FORMAT_MODE = "markdown";
+});
+
+afterEach(() => {
+  config.TELEGRAM_BOT_TOKEN = originalToken;
+  config.TELEGRAM_OWNER_USER_ID = originalOwner;
+  config.TRANSCRIPTION_API_KEY = originalTranscriptionKey;
+  config.TRANSCRIPTION_API_BASE_URL = originalTranscriptionUrl;
+  config.TELEGRAM_MESSAGE_FORMAT_MODE = originalMessageFormatMode;
+  vi.unstubAllGlobals();
+});
+
+describe("Telegram private topics", () => {
+  it("posts question and permission choices as inline Telegram buttons", async () => {
+    const { gateway, callbacks, fetchMock } = setup();
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({
+      ok: true, result: { message_id: 501 }
+    })));
+    callbacks.getPendingByThread.mockReturnValue({
+      agentId: "agent-7", questionId: "question-1", sessionId: "session",
+      channelId: "7", threadTs: "501"
+    });
+    callbacks.getPendingPermissionByThread.mockReturnValue({
+      agentId: "agent-7", permissionId: "permission-1", sessionId: "session",
+      channelId: "7", threadTs: "502", permission: "write", patterns: ["x"],
+      always: ["x"], metadata: {}, status: "pending"
+    });
+    await expect(gateway.postQuestion("7", "Agent", {
+      id: "question-1", sessionID: "session",
+      questions: [{ question: "Continue?", options: [{ label: "Yes" }, { label: "No" }], custom: true }]
+    })).resolves.toBe("501");
+    await expect(gateway.postPermission("7", "Agent", {
+      id: "permission-1", sessionID: "session", permission: "write",
+      patterns: ["x"], always: ["x"], metadata: {}
+    })).resolves.toBe("501");
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "q-option", from: { id: 123, is_bot: false },
+        message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "aq:1:0:0"
+      }
+    } as never);
+    await gateway.handleUpdate({
+      update_id: 3,
+      callback_query: {
+        id: "p-choice", from: { id: 123, is_bot: false },
+        message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "ap:2:always"
+      }
+    } as never);
+    expect(callbacks.submitAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ questionId: "question-1" }), "123", "Yes"
+    );
+    expect(callbacks.submitPermissionReply).toHaveBeenCalledWith(
+      expect.objectContaining({ permissionId: "permission-1" }), "123", "always"
+    );
+  });
+
+  it("shows slash commands and an inline main menu", async () => {
+    const { gateway, fetchMock } = setup();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/getMe")) return new Response(JSON.stringify({ ok: true, result: { id: 999 } }));
+      if (target.endsWith("/getWebhookInfo")) return new Response(JSON.stringify({ ok: true, result: { url: "" } }));
+      return new Response(JSON.stringify({ ok: true, result: {} }));
+    });
+    await gateway.start();
+    await gateway.stop();
+    await gateway.handleUpdate({
+      update_id: 1,
+      message: {
+        message_id: 200, chat: { id: 123, type: "private" },
+        from: { id: 123, is_bot: false }, text: "/start"
+      }
+    } as never);
+    const calls = fetchMock.mock.calls.map(([url, options]) => ({
+      url: String(url),
+      body: options?.body ? JSON.parse(String(options.body)) : undefined
+    }));
+    expect(calls).toContainEqual(expect.objectContaining({
+      url: expect.stringContaining("/setMyCommands"),
+      body: expect.objectContaining({
+        commands: expect.arrayContaining([
+          expect.objectContaining({ command: "create" }),
+          expect.objectContaining({ command: "identities" }),
+          expect.objectContaining({ command: "agent_oauth" })
+        ])
+      })
+    }));
+    expect(calls).toContainEqual(expect.objectContaining({
+      url: expect.stringContaining("/setChatMenuButton"),
+      body: expect.objectContaining({ chat_id: "123", menu_button: { type: "commands" } })
+    }));
+    expect(calls).toContainEqual(expect.objectContaining({
+      url: expect.stringContaining("/sendMessage"),
+      body: expect.objectContaining({
+        text: "OpenCode Agent Manager\n\nChoose a command:",
+        reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) })
+      })
+    }));
+  });
+
+  it("creates an agent through the guided inline-keyboard wizard", async () => {
+    const catalog = { list: vi.fn().mockResolvedValue([
+      { id: "software-architect", name: "Software Architect" }
+    ]) };
+    const onMessage = vi.fn();
+    const createAgent = vi.fn().mockResolvedValue({
+      id: "agent-1", displayName: "Alex", identityId: "software-architect", identityVersion: "1.0"
+    });
+    const callbacks = {
+      getPendingByThread: vi.fn(), submitAnswer: vi.fn(), getPendingPermissionByThread: vi.fn(),
+      submitPermissionReply: vi.fn(), listProviderAuth: vi.fn(), authorizeProviderOAuth: vi.fn(),
+      completeProviderOAuth: vi.fn()
+    };
+    let messageId = 200;
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response(JSON.stringify({
+      ok: true, result: { message_id: messageId++ }
+    }))));
+    const gateway = new TelegramGateway(
+      { getByTopic: vi.fn() } as never, catalog as never, onMessage, createAgent, callbacks
+    );
+    await gateway.handleUpdate({
+      update_id: 1,
+      message: {
+        message_id: 200, chat: { id: 123, type: "private" },
+        from: { id: 123, is_bot: false }, text: "/create"
+      }
+    } as never);
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "query-1", from: { id: 123, is_bot: false },
+        message: { message_id: 201, chat: { id: 123, type: "private" } } as never,
+        data: "ac_identity:0"
+      }
+    } as never);
+    await gateway.handleUpdate({
+      update_id: 3,
+      message: {
+        message_id: 202, chat: { id: 123, type: "private" },
+        from: { id: 123, is_bot: false }, text: "Alex"
+      }
+    } as never);
+    await gateway.handleUpdate({
+      update_id: 3,
+      callback_query: {
+        id: "query-2", from: { id: 123, is_bot: false },
+        message: { message_id: 202, chat: { id: 123, type: "private" } } as never,
+        data: "ac_confirm"
+      }
+    } as never);
+    expect(createAgent).toHaveBeenCalledWith("software-architect", "Alex");
+  });
+
+  it("routes only the configured owner in the correct private topic", async () => {
+    const { gateway, onMessage, sent } = setup();
+    await gateway.handleUpdate(message(7, "hello"));
+    await gateway.handleUpdate(message(8, "second"));
+    await gateway.handleUpdate(message(7, "intruder", { from: { id: 456, is_bot: false } }));
+    await gateway.handleUpdate(message(7, "group", { chat: { id: 123, type: "supergroup" } }));
+    await gateway.handleUpdate(message(99, "unknown"));
+    expect(onMessage.mock.calls).toEqual([["agent-7", "hello"], ["agent-8", "second"]]);
+    expect(sent()).toEqual([
+      { chat_id: "123", message_thread_id: 7, text: "response: hello", parse_mode: "HTML" },
+      { chat_id: "123", message_thread_id: 8, text: "response: second", parse_mode: "HTML" }
+    ]);
+  });
+
+  it("sends plain text when Telegram rich text mode is disabled", async () => {
+    config.TELEGRAM_MESSAGE_FORMAT_MODE = "raw";
+    const { gateway, onMessage, sent } = setup();
+    onMessage.mockResolvedValueOnce("**bold** and `code`");
+    await gateway.handleUpdate(message(7, "hello"));
+    expect(sent()).toContainEqual({
+      chat_id: "123",
+      message_thread_id: 7,
+      text: "**bold** and `code`"
+    });
+  });
+
+  it("falls back to plain text when Telegram rejects rich text", async () => {
+    const { gateway, onMessage, fetchMock, sent } = setup();
+    onMessage.mockResolvedValueOnce("<tag> & **bold**");
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body));
+      if (payload.parse_mode === "HTML") {
+        return new Response(JSON.stringify({ ok: false, description: "Bad Request: can't parse entities" }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 101 } }), { status: 200 });
+    });
+    await gateway.handleUpdate(message(7, "hello"));
+    expect(sent()).toContainEqual({
+      chat_id: "123",
+      message_thread_id: 7,
+      text: "<tag> & **bold**"
+    });
+  });
+
+  it("routes replies to the exact pending question or permission, not to the prompt", async () => {
+    const { gateway, callbacks, onMessage, sent } = setup();
+    const question = { agentId: "agent-7", questionId: "q", channelId: "7" };
+    const permission = { agentId: "agent-7", permissionId: "p", channelId: "7", always: ["scope"] };
+    callbacks.getPendingByThread.mockReturnValueOnce(question);
+    await gateway.handleUpdate(message(7, "2", { reply_to_message: { message_id: 45 } }));
+    callbacks.getPendingPermissionByThread.mockReturnValueOnce(permission);
+    await gateway.handleUpdate(message(7, "always allow", { reply_to_message: { message_id: 46 } }));
+    expect(callbacks.getPendingByThread).toHaveBeenNthCalledWith(1, "7", "45");
+    expect(callbacks.submitAnswer).toHaveBeenCalledWith(question, "123", "2");
+    expect(callbacks.submitPermissionReply).toHaveBeenCalledWith(permission, "123", "always");
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(sent()[0]).toMatchObject({ message_thread_id: 7, reply_parameters: { message_id: 45 } });
+  });
+
+  it("rejects persistent permission when no persistent scope exists", async () => {
+    const { gateway, callbacks, onMessage, sent } = setup();
+    callbacks.getPendingPermissionByThread.mockReturnValue({ permissionId: "p", always: [] });
+    await gateway.handleUpdate(message(7, "always allow", { reply_to_message: { message_id: 46 } }));
+    expect(callbacks.submitPermissionReply).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(sent()[0].text).toContain("allow once, deny");
+  });
+
+  it("allows question replies while an agent prompt is still running", async () => {
+    const { gateway, callbacks, onMessage } = setup();
+    let finish!: (value: string) => void;
+    onMessage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const prompt = gateway.handleUpdate(message(7, "long request"));
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalled());
+    const question = { agentId: "agent-7", questionId: "q", channelId: "7" };
+    callbacks.getPendingByThread.mockReturnValue(question);
+    await gateway.handleUpdate(message(7, "yes", { reply_to_message: { message_id: 45 } }));
+    expect(callbacks.submitAnswer).toHaveBeenCalledWith(question, "123", "yes");
+    finish("done");
+    await prompt;
+  });
+
+  it("continues queued prompts after a previous prompt fails", async () => {
+    const { gateway, onMessage } = setup();
+    let fail!: (error: Error) => void;
+    onMessage.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const first = gateway.handleUpdate(message(7, "first"));
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(1));
+    const second = gateway.handleUpdate(message(7, "second"));
+    fail(new Error("prompt failed"));
+    await Promise.all([first, second]);
+    expect(onMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("creates topics, chunks long responses and uploads files into the topic", async () => {
+    const { gateway, fetchMock, sent } = setup();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, result: { message_thread_id: 7 } })));
+    await expect(gateway.createTopic("Agent")).resolves.toBe("7");
+    await gateway.postMessage("7", "x".repeat(4097));
+    await gateway.uploadFile("7", "report.txt", Buffer.from("ok"), "done");
+    expect(sent()[0]).toEqual({ chat_id: "123", name: "Agent" });
+    expect(sent()[1].text).toHaveLength(4096);
+    expect(sent()[2].text).toHaveLength(1);
+    const form = sent()[3] as FormData;
+    expect(form.get("chat_id")).toBe("123");
+    expect(form.get("message_thread_id")).toBe("7");
+    expect(form.get("caption")).toBe("done");
+  });
+
+  it("rejects invalid topic IDs and reports Telegram API errors", async () => {
+    const { gateway, fetchMock } = setup();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, result: {} })));
+    await expect(gateway.createTopic("Agent")).rejects.toThrow("valid topic ID");
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, description: "topics disabled" }), { status: 400 }));
+    await expect(gateway.createTopic("Agent")).rejects.toThrow("topics disabled");
+  });
+
+  it("preserves long questions and associates the final reply message", async () => {
+    const { gateway, sent } = setup();
+    const request = {
+      id: "q", sessionID: "s",
+      questions: [{ question: "x".repeat(5000), options: [{ label: "yes" }] }]
+    };
+    await expect(gateway.postQuestion("7", "Agent", request)).resolves.toBe("102");
+    const messages = sent();
+    expect(messages).toHaveLength(3);
+    expect(messages[0].text.length).toBeLessThanOrEqual(4096);
+    expect(messages[1].text.length).toBeLessThanOrEqual(4096);
+    expect(messages[0].text + messages[1].text).toContain("x".repeat(5000));
+    expect(messages[2].text).toContain("Reply to this message");
+  });
+
+  it("downloads and transcribes a voice message before sending the prompt", async () => {
+    config.TRANSCRIPTION_API_KEY = "transcription-test";
+    config.TRANSCRIPTION_API_BASE_URL = "https://transcription.example/v1";
+    const { gateway, onMessage, fetchMock } = setup();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_path: "voice/file.ogg", file_size: 4 } }));
+      }
+      if (target.includes("/file/bot")) return new Response(Buffer.from("data"));
+      if (target.includes("transcription.example")) return new Response(JSON.stringify({ text: "spoken words" }));
+      expect(init?.method).toBe("POST");
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 100 } }));
+    });
+    await gateway.handleUpdate(message(7, "", { voice: { file_id: "voice-id", mime_type: "audio/ogg", file_size: 4 } }));
+    expect(onMessage).toHaveBeenCalledWith("agent-7", "spoken words");
+  });
+
+  it("persists polling offsets per bot and keeps polling while a prompt is running", async () => {
+    const { gateway, onMessage, fetchMock } = setup();
+    let finish!: (value: string) => void;
+    onMessage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let pollCount = 0;
+    const pollPayloads: Array<Record<string, unknown>> = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/getMe")) return new Response(JSON.stringify({ ok: true, result: { id: 999 } }));
+      if (url.endsWith("/getWebhookInfo")) return new Response(JSON.stringify({ ok: true, result: { url: "" } }));
+      if (url.endsWith("/getUpdates")) {
+        pollPayloads.push(JSON.parse(String(init?.body)));
+        pollCount++;
+        if (pollCount === 1) return new Response(JSON.stringify({ ok: true, result: [message(7, "long")] }));
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 100 } }));
+    });
+    await gateway.start();
+    await vi.waitFor(() => expect(pollPayloads).toHaveLength(2));
+    expect(pollPayloads[0]).not.toHaveProperty("offset");
+    expect(pollPayloads[1].offset).toBe(2);
+    expect(offsets.get("999")).toBe(2);
+    expect(onMessage).toHaveBeenCalledWith("agent-7", "long");
+    finish("done");
+    await gateway.stop();
+
+    await gateway.start();
+    await vi.waitFor(() => expect(pollPayloads).toHaveLength(3));
+    expect(pollPayloads[2].offset).toBe(2);
+    await gateway.stop();
+  });
+
+  it("fails startup when a webhook would prevent long polling", async () => {
+    const { gateway, fetchMock } = setup();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, result: { id: 999 } })));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, result: { url: "https://example.test/hook" } })));
+    await expect(gateway.start()).rejects.toThrow("webhook is configured");
+  });
+
+  it("creates agents and restricts management commands to the owner", async () => {
+    const { registry, callbacks } = setup();
+    const createAgent = vi.fn().mockResolvedValue({ id: "agent-7", displayName: "Agent", identityId: "test", identityVersion: "1" });
+    const gateway = new TelegramGateway(registry as never, { list: vi.fn().mockResolvedValue([]) } as never,
+      vi.fn(), createAgent, callbacks);
+    await gateway.handleUpdate(message(7, "/agent_create test Agent"));
+    await gateway.handleUpdate(message(7, "/agent_create test Intruder", { from: { id: 456, is_bot: false } }));
+    expect(createAgent).toHaveBeenCalledOnce();
+    expect(createAgent).toHaveBeenCalledWith("test", "Agent");
+  });
+});

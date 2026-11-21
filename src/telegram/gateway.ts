@@ -1,0 +1,820 @@
+import { config, telegramConfigured } from "../config.js";
+import { db } from "../db.js";
+import { logger } from "../logger.js";
+import type { AgentRegistry } from "../agents/registry.js";
+import type { AgentInstance } from "../types.js";
+import type { IdentityCatalog } from "../identity/catalog.js";
+import type { PendingAgentQuestion } from "../agents/questions.js";
+import type { PendingAgentPermission } from "../agents/permissions.js";
+import type {
+  OpenCodeOAuthAuthorization, OpenCodePermissionReply, OpenCodePermissionRequest,
+  OpenCodeProvider, OpenCodeQuestionRequest
+} from "../opencode/client.js";
+import { AudioTranscriber } from "./audio-transcriber.js";
+import { renderTelegramHtml } from "./markdown.js";
+
+interface TelegramFile {
+  file_id: string;
+  file_size?: number;
+  file_name?: string;
+  mime_type?: string;
+}
+
+interface TelegramMessage {
+  message_id: number;
+  message_thread_id?: number;
+  chat: { id: number; type: string };
+  from?: { id: number; is_bot: boolean };
+  text?: string;
+  caption?: string;
+  reply_to_message?: { message_id: number };
+  voice?: TelegramFile;
+  audio?: TelegramFile;
+  document?: TelegramFile;
+}
+
+interface TelegramUpdate {
+  update_id: number;
+  message?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
+}
+
+interface TelegramCallbackQuery {
+  id: string;
+  from: { id: number; is_bot: boolean };
+  message?: TelegramMessage;
+  data?: string;
+}
+
+interface InteractionCallbacks {
+  getPendingByThread: (topicId: string, messageId: string) => PendingAgentQuestion | undefined;
+  submitAnswer: (question: PendingAgentQuestion, userId: string, text: string) => Promise<void>;
+  getPendingPermissionByThread: (topicId: string, messageId: string) => PendingAgentPermission | undefined;
+  submitPermissionReply: (permission: PendingAgentPermission, userId: string, reply: OpenCodePermissionReply) => Promise<void>;
+  listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
+  authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
+  completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
+}
+
+const MAX_AUDIO_SIZE = 20 * 1024 * 1024;
+const MAX_MESSAGE_LENGTH = 4096;
+
+function splitText(text: string): string[] {
+  const chunks: string[] = [];
+  let chunk = "";
+  for (const character of text) {
+    if (chunk.length + character.length > MAX_MESSAGE_LENGTH) {
+      chunks.push(chunk);
+      chunk = "";
+    }
+    chunk += character;
+  }
+  if (chunk) chunks.push(chunk);
+  return chunks;
+}
+
+export class TelegramGateway {
+  private readonly audioTranscriber?: AudioTranscriber;
+  private controller?: AbortController;
+  private polling?: Promise<void>;
+  private readonly promptQueues = new Map<string, Promise<void>>();
+  private nextInlineWidgetId = 1;
+  private readonly questionWidgets = new Map<number, {
+    request: OpenCodeQuestionRequest;
+    selections: string[][];
+  }>();
+  private readonly permissionWidgets = new Map<number, OpenCodePermissionRequest>();
+  private creationWizard?: {
+    step: "identity" | "name" | "confirm";
+    identities: Array<{ id: string; name: string }>;
+    identityId?: string;
+    displayName?: string;
+  };
+
+  constructor(
+    private readonly registry: AgentRegistry,
+    private readonly catalog: IdentityCatalog,
+    private readonly onMessage: (instanceId: string, text: string) => Promise<string | void>,
+    private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>,
+    private readonly callbacks: InteractionCallbacks
+  ) {
+    if (config.TRANSCRIPTION_API_KEY && config.TRANSCRIPTION_API_BASE_URL) {
+      this.audioTranscriber = new AudioTranscriber(config.TRANSCRIPTION_API_BASE_URL, config.TRANSCRIPTION_API_KEY, config.TRANSCRIPTION_MODEL);
+    }
+  }
+
+  private async api<T>(method: string, payload: object | FormData, signal?: AbortSignal): Promise<T> {
+    if (!telegramConfigured()) throw new Error("Telegram is not configured");
+    const response = await fetch(`https://api.telegram.org/bot${config.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: "POST",
+      ...(payload instanceof FormData ? { body: payload } : {
+        headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
+      }),
+      signal
+    });
+    const data = await response.json() as { ok?: boolean; result?: T; description?: string };
+    if (!response.ok || data.ok !== true || data.result === undefined) {
+      throw new Error(`Telegram ${method} failed: ${data.description ?? `HTTP ${response.status}`}`);
+    }
+    return data.result;
+  }
+
+  async start(): Promise<void> {
+    if (!telegramConfigured()) {
+      logger.warn("Telegram is not configured; Telegram integration disabled");
+      return;
+    }
+    const bot = await this.api<{ id: number }>("getMe", {});
+    if (!Number.isSafeInteger(bot.id) || bot.id <= 0) throw new Error("Telegram did not return a valid bot ID");
+    const webhook = await this.api<{ url: string }>("getWebhookInfo", {});
+    if (webhook.url) throw new Error("Telegram webhook is configured; remove it before using long polling");
+    await this.api("setMyCommands", {
+      commands: [
+        { command: "create", description: "Create a new agent" },
+        { command: "identities", description: "List available identities" },
+        { command: "agent_create", description: "Create an agent with explicit arguments" },
+        { command: "agent_oauth", description: "Manage provider OAuth" }
+      ]
+    });
+    await this.api("setChatMenuButton", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      menu_button: {
+        type: "commands"
+      }
+    });
+    this.controller = new AbortController();
+    this.polling = this.poll(String(bot.id), this.controller.signal);
+    logger.info("Telegram long polling started");
+  }
+
+  async stop(): Promise<void> {
+    this.controller?.abort();
+    await this.polling;
+    this.controller = undefined;
+    this.polling = undefined;
+  }
+
+  private async poll(botId: string, signal: AbortSignal): Promise<void> {
+    let offset = (db.prepare("SELECT next_offset FROM telegram_polling_offsets WHERE bot_id = ?").get(botId) as { next_offset: number } | undefined)?.next_offset;
+    while (!signal.aborted) {
+      try {
+        const updates = await this.api<TelegramUpdate[]>("getUpdates", {
+          ...(offset === undefined ? {} : { offset }), timeout: 25,
+          allowed_updates: ["message", "callback_query"]
+        }, signal);
+        for (const update of updates) {
+          offset = update.update_id + 1;
+          db.prepare(`INSERT INTO telegram_polling_offsets(bot_id, next_offset) VALUES(?, ?)
+            ON CONFLICT(bot_id) DO UPDATE SET next_offset = excluded.next_offset`).run(botId, offset);
+          void this.handleUpdate(update).catch(error => {
+            logger.error({ err: error, updateId: update.update_id }, "Telegram update handling failed");
+          });
+        }
+      } catch (error) {
+        if (signal.aborted) break;
+        logger.error({ err: error }, "Telegram polling failed; retrying");
+        await new Promise<void>(resolve => {
+          const onAbort = () => { clearTimeout(timer); resolve(); };
+          const timer = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(); }, 2000);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+    }
+  }
+
+  async createTopic(name: string): Promise<string | undefined> {
+    if (!telegramConfigured()) return undefined;
+    const topic = await this.api<{ message_thread_id: number }>("createForumTopic", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID, name: name.slice(0, 128)
+    });
+    if (!Number.isSafeInteger(topic.message_thread_id) || topic.message_thread_id <= 0) {
+      throw new Error("Telegram did not return a valid topic ID");
+    }
+    return String(topic.message_thread_id);
+  }
+
+  async deleteTopic(topicId: string): Promise<void> {
+    await this.api("deleteForumTopic", { chat_id: config.TELEGRAM_OWNER_USER_ID, message_thread_id: Number(topicId) });
+  }
+
+  private async send(topicId: string | undefined, text: string, replyTo?: number): Promise<number> {
+    let firstId: number | undefined;
+    for (const chunk of splitText(text)) {
+      const payload = {
+        chat_id: config.TELEGRAM_OWNER_USER_ID,
+        ...(topicId ? { message_thread_id: Number(topicId) } : {}),
+        text: chunk,
+        ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {})
+      };
+      let message: { message_id: number };
+      if (config.TELEGRAM_MESSAGE_FORMAT_MODE === "markdown") {
+        try {
+          message = await this.api<{ message_id: number }>("sendMessage", {
+            ...payload,
+            text: renderTelegramHtml(chunk),
+            parse_mode: "HTML"
+          });
+        } catch (error) {
+          logger.warn({ err: error, topicId }, "Telegram rich-text rendering failed; retrying as plain text");
+          message = await this.api<{ message_id: number }>("sendMessage", payload);
+        }
+      } else {
+        message = await this.api<{ message_id: number }>("sendMessage", payload);
+      }
+      if (!Number.isSafeInteger(message.message_id) || message.message_id <= 0) {
+        throw new Error("Telegram did not return a valid message ID");
+      }
+      firstId ??= message.message_id;
+    }
+    if (!firstId) throw new Error("Cannot send an empty Telegram message");
+    return firstId;
+  }
+
+  private async sendWithKeyboard(
+    topicId: string,
+    text: string,
+    keyboard: Array<Array<{ text: string; callback_data: string }>>,
+    replyTo?: number
+  ): Promise<number> {
+    const payload = {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      message_thread_id: Number(topicId),
+      text: text.slice(0, MAX_MESSAGE_LENGTH),
+      ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {}),
+      reply_markup: { inline_keyboard: keyboard }
+    };
+    let message: { message_id: number };
+    if (config.TELEGRAM_MESSAGE_FORMAT_MODE === "markdown") {
+      try {
+        message = await this.api<{ message_id: number }>("sendMessage", {
+          ...payload,
+          text: renderTelegramHtml(payload.text),
+          parse_mode: "HTML"
+        });
+      } catch (error) {
+        logger.warn({ err: error, topicId }, "Telegram rich-text rendering failed; retrying as plain text");
+        message = await this.api<{ message_id: number }>("sendMessage", payload);
+      }
+    } else {
+      message = await this.api<{ message_id: number }>("sendMessage", payload);
+    }
+    if (!Number.isSafeInteger(message.message_id) || message.message_id <= 0) {
+      throw new Error("Telegram did not return a valid message ID");
+    }
+    return message.message_id;
+  }
+
+  async postMessage(topicId: string, text: string): Promise<void> {
+    await this.send(topicId, text);
+  }
+
+  async uploadFile(topicId: string, filename: string, content: Buffer, comment?: string): Promise<void> {
+    const form = new FormData();
+    form.set("chat_id", config.TELEGRAM_OWNER_USER_ID ?? "");
+    form.set("message_thread_id", topicId);
+    form.set("document", new Blob([new Uint8Array(content)]), filename);
+    if (comment) {
+      if (comment.length > 1024) throw new Error("Telegram file caption exceeds 1024 characters");
+      form.set("caption", comment);
+    }
+    await this.api("sendDocument", form);
+  }
+
+  async postQuestion(topicId: string, displayName: string, request: OpenCodeQuestionRequest): Promise<string> {
+    const lines = [`${displayName} needs your input. Reply to the final message to continue.`, ""];
+    request.questions.forEach((question, index) => {
+      lines.push(`${index + 1}. ${question.header ? `${question.header}: ` : ""}${question.question}`);
+      question.options.forEach((option, i) => lines.push(`   ${i + 1}) ${option.label}${option.description ? ` - ${option.description}` : ""}`));
+      if (question.custom) lines.push("   You can also enter a custom answer.");
+      if (question.multiple) lines.push("   For multiple selections, separate option labels with semicolons.");
+      lines.push("");
+    });
+    lines.push(request.questions.length > 1 ? "Reply with one answer per line, in question order." : "Reply with an option label or number, or a custom answer if allowed.");
+    const text = lines.join("\n");
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      const messageId = await this.postInteractionMessage(topicId, text);
+      return messageId;
+    }
+
+    const widgetId = this.nextInlineWidgetId++;
+    this.questionWidgets.set(widgetId, {
+      request,
+      selections: request.questions.map(() => [])
+    });
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+    request.questions.forEach((question, questionIndex) => {
+      question.options.forEach((option, optionIndex) => {
+        keyboard.push([{
+          text: `${question.header ? `${question.header}: ` : ""}${option.label}`.slice(0, 64),
+          callback_data: `aq:${widgetId}:${questionIndex}:${optionIndex}`
+        }]);
+      });
+      if (question.custom) {
+        keyboard.push([{
+          text: "Enter custom answer",
+          callback_data: `acustom:${widgetId}:${questionIndex}`
+        }]);
+      }
+    });
+    if (request.questions.length > 1 || request.questions.some(question => question.multiple)) {
+      keyboard.push([{
+        text: "Done",
+        callback_data: `adone:${widgetId}`
+      }]);
+    }
+    const messageId = await this.sendWithKeyboard(topicId, text, keyboard);
+    return String(messageId);
+  }
+
+  async postPermission(topicId: string, displayName: string, request: OpenCodePermissionRequest): Promise<string> {
+    const lines = [
+      `${displayName} is requesting permission.`, `Action: ${request.permission}`,
+      ...(request.message ? [`Details: ${request.message}`] : []),
+      "", "Requested resources:", ...(request.patterns.length ? request.patterns.map(value => `- ${value}`) : ["- No resource patterns provided"]),
+      "", 'Reply to the final message with "allow once", "deny"' + (request.always.length ? ', or "always allow".' : "."),
+      ...(request.always.length ? ["Persistent scope:", ...request.always.map(value => `- ${value}`)] : []),
+      ...(Object.keys(request.metadata).length ? ["", `Metadata: ${JSON.stringify(request.metadata)}`] : [])
+    ];
+    const text = lines.join("\n");
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      return this.postInteractionMessage(topicId, text);
+    }
+    const widgetId = this.nextInlineWidgetId++;
+    this.permissionWidgets.set(widgetId, request);
+    const choices: Array<{ text: string; callback_data: string }> = [
+      { text: "Allow once", callback_data: `ap:${widgetId}:once` },
+      { text: "Deny", callback_data: `ap:${widgetId}:reject` }
+    ];
+    if (request.always.length > 0) {
+      choices.push({ text: "Always allow", callback_data: `ap:${widgetId}:always` });
+    }
+    const messageId = await this.sendWithKeyboard(
+      topicId,
+      text,
+      [choices],
+    );
+    return String(messageId);
+  }
+
+  private async postInteractionMessage(topicId: string, text: string): Promise<string> {
+    if (text.length <= MAX_MESSAGE_LENGTH) return String(await this.send(topicId, text));
+    await this.send(topicId, text);
+    return String(await this.send(topicId, "Reply to this message with your answer to the request above."));
+  }
+
+  private async transcribe(file: TelegramFile): Promise<string> {
+    if (!this.audioTranscriber) throw new Error("Audio transcription is not configured");
+    if (file.file_size && file.file_size > MAX_AUDIO_SIZE) throw new Error("Telegram audio exceeds the 20 MB download limit");
+    const info = await this.api<{ file_path?: string; file_size?: number }>("getFile", { file_id: file.file_id });
+    if (!info.file_path || !/^[a-zA-Z0-9_./-]+$/.test(info.file_path) || info.file_path.split("/").includes("..")) {
+      throw new Error("Telegram returned an invalid file path");
+    }
+    if (info.file_size && info.file_size > MAX_AUDIO_SIZE) throw new Error("Telegram audio exceeds the 20 MB download limit");
+    const response = await fetch(`https://api.telegram.org/file/bot${config.TELEGRAM_BOT_TOKEN}/${info.file_path}`);
+    if (!response.ok) throw new Error(`Telegram file download failed: HTTP ${response.status}`);
+    const audio = Buffer.from(await response.arrayBuffer());
+    if (audio.length > MAX_AUDIO_SIZE) throw new Error("Telegram audio exceeds the 20 MB download limit");
+    return this.audioTranscriber.transcribe(audio, file.file_name ?? "audio.ogg", file.mime_type ?? "audio/ogg");
+  }
+
+  async handleUpdate(update: TelegramUpdate): Promise<void> {
+    if (update.callback_query) {
+      await this.handleCallbackQuery(update.callback_query);
+      return;
+    }
+    const message = update.message;
+    if (!message || message.chat.type !== "private" || !message.from || message.from.is_bot
+      || String(message.from.id) !== config.TELEGRAM_OWNER_USER_ID
+      || String(message.chat.id) !== config.TELEGRAM_OWNER_USER_ID) return;
+    const topicId = message.message_thread_id === undefined ? undefined : String(message.message_thread_id);
+    try {
+      const text = message.text ?? message.caption ?? "";
+      if (text.startsWith("/")) {
+        await this.handleCommand(topicId, text);
+        return;
+      }
+      if (!topicId && this.creationWizard?.step === "name") {
+        await this.finishWizardName(text);
+        return;
+      }
+      if (!topicId) return;
+      const instance = this.registry.getByTopic(topicId);
+      if (!instance || !["running", "idle", "stopped"].includes(instance.status)) return;
+      const file = message.voice ?? message.audio ?? (message.document?.mime_type?.startsWith("audio/") ? message.document : undefined);
+      if (message.document && !file) {
+        await this.send(topicId, "I can currently process audio attachments only.");
+        return;
+      }
+      const transcript = file ? await this.transcribe(file) : "";
+      const input = [text, transcript].filter(Boolean).join("\n\n");
+      if (!input) return;
+      const replyId = message.reply_to_message && String(message.reply_to_message.message_id);
+      const question = replyId ? this.callbacks.getPendingByThread(topicId, replyId) : undefined;
+      if (question) {
+        await this.callbacks.submitAnswer(question, String(message.from.id), input);
+        for (const [widgetId, widget] of this.questionWidgets) {
+          if (widget.request.id === question.questionId) {
+            this.questionWidgets.delete(widgetId);
+          }
+        }
+        try {
+          await this.send(topicId, "Answer sent. The agent is continuing.", message.reply_to_message?.message_id);
+        } catch (error) {
+          logger.error({ err: error, topicId, questionId: question.questionId }, "Question accepted but confirmation failed");
+        }
+        return;
+      }
+      const permission = replyId ? this.callbacks.getPendingPermissionByThread(topicId, replyId) : undefined;
+      if (permission) {
+        const decision = input.trim().toLowerCase();
+        const reply: OpenCodePermissionReply | undefined = decision === "allow once" ? "once"
+          : decision === "deny" ? "reject"
+          : decision === "always allow" && permission.always.length ? "always" : undefined;
+        if (!reply) {
+          await this.send(topicId, `Reply with allow once, deny${permission.always.length ? ", or always allow" : ""}.`, message.reply_to_message?.message_id);
+          return;
+        }
+        await this.callbacks.submitPermissionReply(permission, String(message.from.id), reply);
+        for (const [widgetId, request] of this.permissionWidgets) {
+          if (request.id === permission.permissionId) this.permissionWidgets.delete(widgetId);
+        }
+        try {
+          await this.send(topicId, "Permission decision sent. The agent is continuing.", message.reply_to_message?.message_id);
+        } catch (error) {
+          logger.error({ err: error, topicId, permissionId: permission.permissionId }, "Permission accepted but confirmation failed");
+        }
+        return;
+      }
+      const previous = this.promptQueues.get(topicId) ?? Promise.resolve();
+      const operation = previous.catch(() => undefined).then(async () => {
+        const response = await this.onMessage(instance.id, input);
+        if (response) await this.postMessage(topicId, response);
+      });
+      this.promptQueues.set(topicId, operation);
+      try { await operation; }
+      finally { if (this.promptQueues.get(topicId) === operation) this.promptQueues.delete(topicId); }
+    } catch (error) {
+      logger.error({ err: error, topicId, updateId: update.update_id }, "Telegram message handling failed");
+      await this.send(topicId, "I could not process that message. Please check the format and orchestrator logs.");
+    }
+  }
+
+  private async handleCommand(topicId: string | undefined, text: string): Promise<void> {
+    const [commandWithBot, ...args] = text.trim().split(/\s+/);
+    const command = commandWithBot?.split("@")[0];
+    if (command === "/start") {
+      await this.showMainMenu(topicId);
+    } else if (command === "/create" || command === "/cancel") {
+      if (command === "/cancel") {
+        this.creationWizard = undefined;
+        await this.send(topicId, "Agent creation cancelled.");
+        return;
+      }
+      await this.startCreationWizard();
+    } else if (command === "/identities") {
+      const identities = await this.catalog.list();
+      await this.send(topicId, identities.length ? `Available identities:\n${identities.map(identity => `${identity.id} - ${identity.name} (v${identity.version})`).join("\n")}` : "No valid identities are available.");
+    } else if (command === "/agent_create") {
+      const [identityId, ...name] = args;
+      const displayName = name.join(" ").trim();
+      if (!identityId || !/^[a-z0-9][a-z0-9-]*$/.test(identityId) || !displayName || displayName.length > 60) {
+        await this.send(topicId, "Usage: /agent_create <identity-id> <agent name> (name: 1-60 characters).");
+        return;
+      }
+      await this.send(topicId, `Creating ${displayName}...`);
+      const instance = await this.createAgent(identityId, displayName);
+      await this.send(topicId, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
+    } else if (command === "/agent_oauth") {
+      const instance = topicId && this.registry.getByTopic(topicId);
+      if (!instance) {
+        await this.send(topicId, "Use this command in an agent topic.");
+        return;
+      }
+      if (args[0] === "providers" && args.length === 1) {
+        const result = await this.callbacks.listProviderAuth(instance.id);
+        await this.send(topicId, result.providers.length ? result.providers.map(provider =>
+          `${provider.id} - ${provider.name}${result.connected.includes(provider.id) ? " (connected)" : ""}${result.oauthProviders.includes(provider.id) ? " (OAuth)" : ""}`).join("\n") : "No providers are available.");
+      } else if (args[0] === "authorize" && args[1] && args.length === 2) {
+        const result = await this.callbacks.authorizeProviderOAuth(instance.id, args[1]);
+        await this.send(topicId, JSON.stringify(result, null, 2));
+      } else if (args[0] === "callback" && args[1] && args.length <= 3) {
+        await this.callbacks.completeProviderOAuth(instance.id, args[1], args[2]);
+        await this.send(topicId, "Provider OAuth completed.");
+      } else {
+        await this.send(topicId, "Usage: /agent_oauth providers | authorize <provider-id> | callback <provider-id> [code]");
+      }
+    } else {
+      await this.send(topicId, "Unknown command.");
+    }
+  }
+
+  private async showMainMenu(topicId: string | undefined): Promise<void> {
+    await this.api("sendMessage", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      ...(topicId ? { message_thread_id: Number(topicId) } : {}),
+      text: "OpenCode Agent Manager\n\nChoose a command:",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "Create agent", callback_data: "menu_create" }],
+          [{ text: "List identities", callback_data: "menu_identities" }],
+          [{ text: "Provider OAuth", callback_data: "menu_oauth" }]
+        ]
+      }
+    });
+  }
+
+  private async startCreationWizard(): Promise<void> {
+    const identities = await this.catalog.list();
+    if (identities.length === 0) {
+      await this.send(undefined, "No valid identities are available. Add an identity in the catalog first.");
+      this.creationWizard = undefined;
+      return;
+    }
+    this.creationWizard = {
+      step: "identity",
+      identities: identities.map(identity => ({ id: identity.id, name: identity.name })).slice(0, 100)
+    };
+    await this.api("sendMessage", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      text: "Create a new agent\n\nChoose an identity:",
+      reply_markup: {
+        inline_keyboard: this.creationWizard.identities.map((identity, index) => [{
+          text: `${identity.name} (${identity.id})`.slice(0, 64),
+          callback_data: `ac_identity:${index}`
+        }])
+      }
+    });
+  }
+
+  private async finishWizardName(text: string): Promise<void> {
+    const wizard = this.creationWizard;
+    if (!wizard?.identityId) return;
+    const displayName = text.trim();
+    if (!displayName || displayName.length > 60) {
+      await this.send(undefined, "Enter an agent name of 1-60 characters, or /cancel to stop.");
+      return;
+    }
+    wizard.displayName = displayName;
+    wizard.step = "confirm";
+    const identity = wizard.identities.find(candidate => candidate.id === wizard.identityId);
+    await this.api("sendMessage", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      text: `Create agent\n\nIdentity: ${identity?.name ?? wizard.identityId} (${wizard.identityId})\nName: ${displayName}`,
+      reply_markup: {
+        inline_keyboard: [[
+          { text: "Create agent", callback_data: "ac_confirm" },
+          { text: "Cancel", callback_data: "ac_cancel" }
+        ]]
+      }
+    });
+  }
+
+    private async handleQuestionOptionCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+      const parts = callback.data?.split(":") ?? [];
+      const widgetId = Number(parts[1]);
+      const questionIndex = Number(parts[2]);
+      const optionIndex = Number(parts[3]);
+      const widget = this.questionWidgets.get(widgetId);
+      if (!widget || !Number.isSafeInteger(questionIndex) || !Number.isSafeInteger(optionIndex)) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question expired.", show_alert: true });
+        return;
+      }
+      const question = widget.request.questions[questionIndex];
+      const option = question?.options[optionIndex];
+      if (!option) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The selected option is no longer available.", show_alert: true });
+        return;
+      }
+      const messageId = callback.message?.message_id;
+      if (!messageId) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The question message is unavailable.", show_alert: true });
+        return;
+      }
+      const pending = this.callbacks.getPendingByThread(topicId, String(messageId));
+      if (!pending) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question is no longer pending.", show_alert: true });
+        return;
+      }
+      const selections = widget.selections[questionIndex] ?? [];
+      if (question.multiple) {
+        const selectedIndex = selections.indexOf(option.label);
+        if (selectedIndex >= 0) selections.splice(selectedIndex, 1);
+        else selections.push(option.label);
+        widget.selections[questionIndex] = selections;
+        await this.api("answerCallbackQuery", {
+          callback_query_id: callback.id,
+          text: selections.length ? `Selected: ${selections.join("; ")}` : "Selection cleared"
+        });
+        return;
+      }
+      widget.selections[questionIndex] = [option.label];
+      const canSubmitDirect = widget.request.questions.length === 1 && !question.multiple;
+      if (!canSubmitDirect) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: `Selected: ${option.label}` });
+        return;
+      }
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting answer..." });
+      try {
+        await this.callbacks.submitAnswer(pending, String(callback.from.id), option.label);
+        this.questionWidgets.delete(widgetId);
+        await this.send(topicId, "Answer sent. The agent is continuing.", messageId);
+      } catch (error) {
+        logger.error({ err: error, topicId, questionId: pending.questionId }, "Telegram inline question reply failed");
+        await this.send(topicId, "I could not submit that answer. The question remains pending.");
+      }
+    }
+
+    private async handleQuestionCustomCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+      const parts = callback.data?.split(":") ?? [];
+      const widgetId = Number(parts[1]);
+      const questionIndex = Number(parts[2]);
+      const widget = this.questionWidgets.get(widgetId);
+      if (!widget || !Number.isSafeInteger(questionIndex) || !widget.request.questions[questionIndex]?.custom) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question expired.", show_alert: true });
+        return;
+      }
+      const messageId = callback.message?.message_id;
+      if (!messageId) return;
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
+      await this.send(topicId, "Reply to this message with your custom answer.", messageId);
+    }
+
+    private async handleQuestionDoneCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+      const widgetId = Number(callback.data?.slice("adone:".length));
+      const widget = this.questionWidgets.get(widgetId);
+      if (!widget) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question expired.", show_alert: true });
+        return;
+      }
+      const incomplete = widget.request.questions.findIndex((question, index) =>
+        !question.custom && (widget.selections[index]?.length ?? 0) === 0
+      );
+      if (incomplete >= 0) {
+        await this.api("answerCallbackQuery", {
+          callback_query_id: callback.id,
+          text: `Choose an answer for question ${incomplete + 1}.`,
+          show_alert: true
+        });
+        return;
+      }
+      const messageId = callback.message?.message_id;
+      if (!messageId) return;
+      const pending = this.callbacks.getPendingByThread(topicId, String(messageId));
+      if (!pending) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This question is no longer pending.", show_alert: true });
+        return;
+      }
+      const answers = widget.selections.map((selections, index) =>
+        selections.length ? selections.join("; ") : "custom"
+      );
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting answers..." });
+      try {
+        await this.callbacks.submitAnswer(pending, String(callback.from.id), answers.join("\n"));
+        this.questionWidgets.delete(widgetId);
+        await this.send(topicId, "Answers sent. The agent is continuing.", messageId);
+      } catch (error) {
+        logger.error({ err: error, topicId, questionId: pending.questionId }, "Telegram inline multi-question reply failed");
+        await this.send(topicId, "I could not submit those answers. The question remains pending.");
+      }
+    }
+
+    private async handlePermissionCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+      const parts = callback.data?.split(":") ?? [];
+      const widgetId = Number(parts[1]);
+      const decision = parts[2];
+      const request = this.permissionWidgets.get(widgetId);
+      if (!request) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This permission request expired.", show_alert: true });
+        return;
+      }
+      const reply: OpenCodePermissionReply | undefined =
+        decision === "once" ? "once"
+        : decision === "reject" ? "reject"
+        : decision === "always" && request.always.length > 0 ? "always"
+        : undefined;
+      if (!reply) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid permission choice.", show_alert: true });
+        return;
+      }
+      const messageId = callback.message?.message_id;
+      if (!messageId) return;
+      const pending = this.callbacks.getPendingPermissionByThread(topicId, String(messageId));
+      if (!pending) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This permission request is no longer pending.", show_alert: true });
+        return;
+      }
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting decision..." });
+      try {
+        await this.callbacks.submitPermissionReply(pending, String(callback.from.id), reply);
+        this.permissionWidgets.delete(widgetId);
+        const confirmation = reply === "reject"
+          ? "Permission denied."
+          : reply === "always"
+            ? "Permission granted for the persistent scope."
+            : "Permission granted for this request.";
+        await this.send(topicId, confirmation, messageId);
+      } catch (error) {
+        logger.error({ err: error, topicId, permissionId: pending.permissionId }, "Telegram inline permission reply failed");
+        await this.send(topicId, "I could not submit that permission decision. The request remains pending.");
+      }
+    }
+  private async handleCallbackQuery(callback: TelegramCallbackQuery): Promise<void> {
+    if (String(callback.from.id) !== config.TELEGRAM_OWNER_USER_ID
+      || callback.message?.chat.id !== Number(config.TELEGRAM_OWNER_USER_ID)) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Not authorized.", show_alert: true });
+      return;
+    }
+    const data = callback.data;
+    const topicId = callback.message?.message_thread_id === undefined
+      ? undefined
+      : String(callback.message.message_thread_id);
+    if (topicId && data?.startsWith("aq:")) {
+      await this.handleQuestionOptionCallback(callback, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("acustom:")) {
+      await this.handleQuestionCustomCallback(callback, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("adone:")) {
+      await this.handleQuestionDoneCallback(callback, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("ap:")) {
+      await this.handlePermissionCallback(callback, topicId);
+      return;
+    }
+    if (data === "menu_create") {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
+      await this.startCreationWizard();
+      return;
+    }
+    if (data === "menu_identities") {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
+      const identities = await this.catalog.list();
+      await this.send(undefined, identities.length
+        ? `Available identities:\n${identities.map(identity => `${identity.id} - ${identity.name} (v${identity.version})`).join("\n")}`
+        : "No valid identities are available.");
+      return;
+    }
+    if (data === "menu_oauth") {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
+      const topicId = callback.message?.message_thread_id === undefined
+        ? undefined
+        : String(callback.message.message_thread_id);
+      const instance = topicId ? this.registry.getByTopic(topicId) : undefined;
+      if (!instance) {
+        await this.send(topicId, "Open an agent topic, then use Provider OAuth.");
+        return;
+      }
+      const result = await this.callbacks.listProviderAuth(instance.id);
+      await this.send(topicId, result.providers.length
+        ? result.providers.map(provider =>
+          `${provider.id} - ${provider.name}${result.connected.includes(provider.id) ? " (connected)" : ""}${result.oauthProviders.includes(provider.id) ? " (OAuth)" : ""}`).join("\n")
+        : "No providers are available.");
+      return;
+    }
+    if (data?.startsWith("ac_identity:")) {
+      const index = Number(data.slice("ac_identity:".length));
+      const wizard = this.creationWizard;
+      const identity = wizard?.identities[index];
+      if (!identity) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The identity selection expired.", show_alert: true });
+        return;
+      }
+      this.creationWizard = {
+        step: "name",
+        identities: wizard.identities,
+        identityId: identity.id
+      };
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: `Selected ${identity.name}` });
+      await this.send(undefined, `Enter the name for the new ${identity.name} agent. Example: Alex\n\nSend /cancel to stop.`);
+      return;
+    }
+    if (data === "ac_cancel") {
+      this.creationWizard = undefined;
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Cancelled" });
+      await this.send(undefined, "Agent creation cancelled.");
+      return;
+    }
+    if (data === "ac_confirm") {
+      const wizard = this.creationWizard;
+      if (wizard?.step !== "confirm" || !wizard.identityId || !wizard.displayName) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The creation request expired.", show_alert: true });
+        return;
+      }
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Creating agent..." });
+      await this.send(undefined, `Creating ${wizard.displayName}...`);
+      try {
+        const instance = await this.createAgent(wizard.identityId, wizard.displayName);
+        this.creationWizard = undefined;
+        await this.send(undefined, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
+      } catch (error) {
+        logger.error({ err: error, identityId: wizard.identityId, displayName: wizard.displayName }, "Telegram guided agent creation failed");
+        await this.send(undefined, "Could not create the agent. Check the identity and orchestrator logs.");
+      }
+      return;
+    }
+    await this.api("answerCallbackQuery", { callback_query_id: callback.id });
+  }
+}
