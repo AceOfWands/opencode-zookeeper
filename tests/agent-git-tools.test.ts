@@ -53,7 +53,8 @@ describe("agent Git tools", () => {
         };
       }
       if (args[0] === "remote") return { output: "https://example.test/service.git\n", exitCode: 0 };
-      if (args[0] === "config") return { output: "", exitCode: 1 };
+      if (args[0] === "config" && args.includes("--name-only")) return { output: "", exitCode: 1 };
+      if (args[0] === "config") return { output: "", exitCode: 0 };
       return { output: "", exitCode: 0 };
     });
     const remove = vi.fn().mockResolvedValue(undefined);
@@ -106,7 +107,13 @@ describe("agent Git tools", () => {
       "+refs/heads/feature/remote:refs/remotes/origin/feature/remote"
     ], "/workspace/service", expect.any(Object));
     expect(exec).toHaveBeenCalledWith("git-helper", "git", [
-      "switch", "--track", "-c", "feature/remote", "origin/feature/remote"
+      "switch", "-c", "feature/remote", "refs/remotes/origin/feature/remote"
+    ], "/workspace/service", expect.any(Object));
+    expect(exec).toHaveBeenCalledWith("git-helper", "git", [
+      "config", "--local", "branch.feature/remote.remote", "origin"
+    ], "/workspace/service", expect.any(Object));
+    expect(exec).toHaveBeenCalledWith("git-helper", "git", [
+      "config", "--local", "branch.feature/remote.merge", "refs/heads/feature/remote"
     ], "/workspace/service", expect.any(Object));
     expect(exec).toHaveBeenCalledWith("git-helper", "git", [
       "ls-remote", "--heads", "origin"

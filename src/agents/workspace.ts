@@ -393,10 +393,32 @@ export class AgentWorkspaceService {
       const upstream = await runGit(helperId, [
         "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
       ]);
-      throwGitError(upstream, "upstream lookup");
-      const upstreamRef = upstream.output.trim();
-      if (!upstreamRef.startsWith("origin/") || upstreamRef.length === "origin/".length) {
-        throw new Error("Git branch must track a branch on the configured origin remote");
+      let upstreamRef = upstream.output.trim();
+      if (upstream.exitCode !== 0 || !upstreamRef.startsWith("origin/") || upstreamRef.length === "origin/".length) {
+        const currentBranch = await runGit(helperId, ["symbolic-ref", "--short", "HEAD"]);
+        if (currentBranch.exitCode !== 0) throw new Error("Git repository is in detached HEAD state");
+        throwGitError(currentBranch, "current branch lookup");
+        const branch = currentBranch.output.trim();
+        if (!branch) throw new Error("Could not determine the current Git branch");
+
+        const remoteListing = await runGit(helperId, [
+          "ls-remote", "--heads", "origin", `refs/heads/${branch}`
+        ], true);
+        throwGitError(remoteListing, "remote branch lookup");
+        if (!remoteListing.output.split(/\r?\n/).some(line =>
+          new RegExp(`\\srefs/heads/${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`).test(line))) {
+          throw new Error(`Remote branch origin/${branch} was not found`);
+        }
+
+        const remoteConfig = await runGit(helperId, [
+          "config", "--local", `branch.${branch}.remote`, "origin"
+        ]);
+        throwGitError(remoteConfig, "remote branch upstream setup");
+        const mergeConfig = await runGit(helperId, [
+          "config", "--local", `branch.${branch}.merge`, `refs/heads/${branch}`
+        ]);
+        throwGitError(mergeConfig, "remote branch merge setup");
+        upstreamRef = `origin/${branch}`;
       }
       const remote = await runGit(helperId, [
         "remote", "get-url", ...(push ? ["--push"] : []), "origin"
@@ -502,9 +524,17 @@ export class AgentWorkspaceService {
           .map(line => /^filter\.(.+)\.(?:smudge|process|clean)$/i.exec(line)?.[1])
           .filter((driver): driver is string => Boolean(driver)))];
         const result = await runGit(helperId, [
-          "switch", "--track", "-c", branch!, `origin/${branch}`
+          "switch", "-c", branch!, `refs/remotes/origin/${branch}`
         ], false, filterDrivers);
         throwGitError(result, "remote branch checkout");
+        const upstreamRemote = await runGit(helperId, [
+          "config", "--local", `branch.${branch}.remote`, "origin"
+        ]);
+        throwGitError(upstreamRemote, "remote branch upstream setup");
+        const upstreamMerge = await runGit(helperId, [
+          "config", "--local", `branch.${branch}.merge`, `refs/heads/${branch}`
+        ]);
+        throwGitError(upstreamMerge, "remote branch merge setup");
         return result.output.trim() || `Git checkout completed for ${requestedDestination} (created branch ${branch} from origin/${branch}).`;
       }
       const upstreamBranch = await assertConfiguredUpstream(helperId, true);
