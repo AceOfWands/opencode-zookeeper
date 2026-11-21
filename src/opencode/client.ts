@@ -84,12 +84,16 @@ export class OpenCodeClient {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(120_000)
     });
+    const responseText = await response.text().catch(() => "");
     if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      throw new Error(`OpenCode ${method} ${route} failed (${response.status}): ${detail.slice(0, 1000)}`);
+      throw new Error(`OpenCode ${method} ${route} failed (${response.status}): ${responseText.slice(0, 1000)}`);
     }
-    if (response.status === 204) return undefined as T;
-    return await response.json() as T;
+    if (response.status === 204 || responseText.trim() === "") return undefined as T;
+    try {
+      return JSON.parse(responseText) as T;
+    } catch {
+      throw new Error(`OpenCode ${method} ${route} returned non-JSON content (${response.status})`);
+    }
   }
 
   health(): Promise<{ healthy: boolean; version: string }> {
@@ -112,6 +116,11 @@ export class OpenCodeClient {
   }
   createSession(title: string): Promise<OpenCodeSession> {
     return this.request("POST", "/session", { title });
+  }
+  switchSessionModel(sessionId: string, providerId: string, modelId: string): Promise<void> {
+    return this.request("POST", `/api/session/${encodeURIComponent(sessionId)}/model`, {
+      model: { providerID: providerId, id: modelId }
+    });
   }
   prompt(sessionId: string, text: string): Promise<OpenCodeMessage> {
     return this.request("POST", `/session/${encodeURIComponent(sessionId)}/message`, {

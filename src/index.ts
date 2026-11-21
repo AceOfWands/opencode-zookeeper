@@ -37,6 +37,7 @@ const telegram = new TelegramGateway(registry, catalog, async (instanceId, text)
   submitPermissionReply: (permission, userId, reply) => manager.replyToPermission(permission, userId, reply),
   listProviderAuth: instanceId => manager.listProviderAuth(instanceId),
   listModels: instanceId => manager.listModels(instanceId),
+  setModel: (instanceId, providerId, modelId) => manager.setModel(instanceId, providerId, modelId),
   authorizeProviderOAuth: (instanceId, providerId) => manager.authorizeProviderOAuth(instanceId, providerId),
   completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code)
 });

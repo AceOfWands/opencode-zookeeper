@@ -61,6 +61,7 @@ interface InteractionCallbacks {
   submitPermissionReply: (permission: PendingAgentPermission, userId: string, reply: OpenCodePermissionReply) => Promise<void>;
   listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
   listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
+  setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
   completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
 }
@@ -127,9 +128,17 @@ export class TelegramGateway {
       }),
       signal
     });
-    const data = await response.json() as { ok?: boolean; result?: T; description?: string };
-    if (!response.ok || data.ok !== true || data.result === undefined) {
-      throw new Error(`Telegram ${method} failed: ${data.description ?? `HTTP ${response.status}`}`);
+    const responseText = await response.text().catch(() => "");
+    let data: { ok?: boolean; result?: T; description?: string } | undefined;
+    if (responseText.trim()) {
+      try {
+        data = JSON.parse(responseText) as { ok?: boolean; result?: T; description?: string };
+      } catch {
+        throw new Error(`Telegram ${method} failed: non-JSON response (HTTP ${response.status})`);
+      }
+    }
+    if (!response.ok || data?.ok !== true || data.result === undefined) {
+      throw new Error(`Telegram ${method} failed: ${data?.description ?? `HTTP ${response.status}`}`);
     }
     return data.result;
   }
@@ -538,9 +547,13 @@ export class TelegramGateway {
       : normalizedQuery
         ? `No models match "${searchQuery?.trim()}".`
         : "No models are available.";
-    const keyboard = start + pageModels.length < visibleModels.length
-      ? [[{ text: "Load next page", callback_data: `amodel:${page + 1}` }]]
-      : [];
+    const keyboard = pageModels.map((model, index) => [{
+      text: `Set ${model.modelName}`,
+      callback_data: `ams:${page}:${index}`
+    }]);
+    if (start + pageModels.length < visibleModels.length) {
+      keyboard.push([{ text: "Load next page", callback_data: `amodel:${page + 1}` }]);
+    }
     return { text, keyboard };
   }
 
@@ -576,6 +589,22 @@ export class TelegramGateway {
         return;
       }
       const searchQuery = args.join(" ").trim();
+      if (args[0]?.toLowerCase() === "set") {
+        const modelReference = args.slice(1).join("").trim();
+        const separator = modelReference.indexOf("/");
+        if (separator <= 0 || separator === modelReference.length - 1) {
+          await this.send(topicId, "Usage: /models set <provider>/<model-id>");
+          return;
+        }
+        try {
+          await this.callbacks.setModel(instance.id, modelReference.slice(0, separator), modelReference.slice(separator + 1));
+          await this.send(topicId, `Model set to ${modelReference}.`);
+        } catch (error) {
+          logger.error({ err: error, topicId, instanceId: instance.id, model: modelReference }, "Set model failed");
+          await this.send(topicId, "Could not set the model. Check the orchestrator logs.");
+        }
+        return;
+      }
       if (searchQuery.length > 100) {
         await this.send(topicId, "Model search is limited to 100 characters.");
         return;
@@ -823,6 +852,46 @@ export class TelegramGateway {
         await this.send(topicId, "I could not submit that permission decision. The request remains pending.");
       }
     }
+  private async handleModelSetCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+    const parts = callback.data?.split(":") ?? [];
+    const page = Number(parts[1]);
+    const localIndex = Number(parts[2]);
+    if (!Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(localIndex) || localIndex < 0) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid model selection.", show_alert: true });
+      return;
+    }
+    const instance = this.registry.getByTopic(topicId);
+    if (!instance) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This agent topic is no longer available.", show_alert: true });
+      return;
+    }
+    const models = this.getCachedModels(topicId, instance.id);
+    if (!models) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The model list expired. Run /models again.", show_alert: true });
+      return;
+    }
+    const searchQuery = this.getCachedModelSearchQuery(topicId, instance.id);
+    const normalizedQuery = searchQuery?.trim().toLowerCase();
+    const visibleModels = normalizedQuery
+      ? models.filter(model => [
+          model.providerId, model.providerName, model.modelId, model.modelName
+        ].some(value => value.toLowerCase().includes(normalizedQuery)))
+      : models;
+    const model = visibleModels[page * this.modelPageSize + localIndex];
+    if (!model) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The selected model is no longer available.", show_alert: true });
+      return;
+    }
+    await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Setting model..." });
+    try {
+      await this.callbacks.setModel(instance.id, model.providerId, model.modelId);
+      await this.send(topicId, `Model set to ${model.providerId}/${model.modelId} - ${model.modelName}.`);
+    } catch (error) {
+      logger.error({ err: error, topicId, instanceId: instance.id, model: model.modelId }, "Inline set model failed");
+      await this.send(topicId, "Could not set the model. Check the orchestrator logs.");
+    }
+  }
+
   private async handleModelsPageCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
     const page = Number(callback.data?.slice("amodel:".length));
     if (!Number.isSafeInteger(page) || page < 1) {
@@ -859,6 +928,10 @@ export class TelegramGateway {
     const topicId = callback.message?.message_thread_id === undefined
       ? undefined
       : String(callback.message.message_thread_id);
+    if (topicId && data?.startsWith("ams:")) {
+      await this.handleModelSetCallback(callback, topicId);
+      return;
+    }
     if (topicId && data?.startsWith("amodel:")) {
       await this.handleModelsPageCallback(callback, topicId);
       return;

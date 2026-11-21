@@ -211,6 +211,14 @@ export class AgentInteractionService {
     });
   }
 
+  async setModel(instanceId: string, providerId: string, modelId: string): Promise<void> {
+    await this.withOpenCodeClient(instanceId, async client => {
+      const state = JSON.parse(await fs.readFile(this.stateFile(instanceId), "utf8")) as InstanceState;
+      if (!state.sessionId) throw new Error("OpenCode session state is missing");
+      await client.switchSessionModel(state.sessionId, providerId, modelId);
+    });
+  }
+
   async authorizeProviderOAuth(instanceId: string, providerId: string): Promise<OpenCodeOAuthAuthorization> {
     return this.withOpenCodeClient(instanceId, async client => {
       const methods = await client.providerAuthMethods();

@@ -55,6 +55,41 @@ it("uses the provider and OAuth endpoints with the selected auth method", async 
   }
 });
 
+it("switches the model for a session", async () => {
+  const fetchMock = vi.fn(async (_input: unknown, _init?: unknown) =>
+    new Response(null, { status: 204 })
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await client.switchSessionModel("session-1", "github-copilot", "gpt-4o");
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/session/session-1/model");
+    expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))).toEqual({
+      model: { providerID: "github-copilot", id: "gpt-4o" }
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reports non-JSON OpenCode responses instead of leaking JSON parse errors", async () => {
+  const fetchMock = vi.fn(async () =>
+    new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } })
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await expect(client.switchSessionModel("session-1", "provider", "model"))
+      .rejects.toThrow("returned non-JSON content");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("submits prompts asynchronously without waiting for the generated response", async () => {
   const fetchMock = vi.fn(async (_input: unknown, _init?: unknown) =>
     new Response(null, { status: 204 })

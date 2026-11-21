@@ -50,6 +50,7 @@ function setup() {
     submitPermissionReply: vi.fn(async () => {}),
     listProviderAuth: vi.fn(),
     listModels: vi.fn(),
+    setModel: vi.fn(),
     authorizeProviderOAuth: vi.fn(),
     completeProviderOAuth: vi.fn()
   };
@@ -199,6 +200,18 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("sets a model through the models command", async () => {
+    const { gateway, callbacks, sent } = setup();
+
+    await gateway.handleUpdate(message(7, "/models set github-copilot/gpt-4o") as never);
+
+    expect(callbacks.setModel).toHaveBeenCalledWith("agent-7", "github-copilot", "gpt-4o");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: "Model set to github-copilot/gpt-4o."
+    }));
+  });
+
   it("loads another page of available models from the inline button", async () => {
     const { gateway, callbacks, sent } = setup();
     callbacks.listModels.mockResolvedValue(Array.from({ length: 12 }, (_, index) => ({
@@ -211,9 +224,12 @@ describe("Telegram private topics", () => {
     await gateway.handleUpdate(message(7, "/models") as never);
 
     const initialCall = sent().find(payload => payload.text?.startsWith("Available models"));
-    expect(initialCall?.reply_markup).toEqual({
-      inline_keyboard: [[{ text: "Load next page", callback_data: "amodel:1" }]]
-    });
+    expect(initialCall?.reply_markup.inline_keyboard).toContainEqual([
+      { text: "Set Model 1", callback_data: "ams:0:0" }
+    ]);
+    expect(initialCall?.reply_markup.inline_keyboard).toContainEqual([
+      { text: "Load next page", callback_data: "amodel:1" }
+    ]);
 
     await gateway.handleUpdate({
       update_id: 2,
@@ -236,6 +252,34 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("sets a model through the inline model button", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.listModels.mockResolvedValue([
+      { providerId: "github-copilot", providerName: "GitHub Copilot", modelId: "gpt-4o", modelName: "GPT-4o" }
+    ]);
+    await gateway.handleUpdate(message(7, "/models") as never);
+
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "models-set",
+        from: { id: 123, is_bot: false },
+        message: {
+          message_id: 501,
+          message_thread_id: 7,
+          chat: { id: 123, type: "private" }
+        },
+        data: "ams:0:0"
+      }
+    } as never);
+
+    expect(callbacks.setModel).toHaveBeenCalledWith("agent-7", "github-copilot", "gpt-4o");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: "Model set to github-copilot/gpt-4o - GPT-4o."
+    }));
+  });
+
   it("creates an agent through the guided inline-keyboard wizard", async () => {
     const catalog = { list: vi.fn().mockResolvedValue([
       { id: "software-architect", name: "Software Architect" }
@@ -246,7 +290,7 @@ describe("Telegram private topics", () => {
     });
     const callbacks = {
       getPendingByThread: vi.fn(), submitAnswer: vi.fn(), getPendingPermissionByThread: vi.fn(),
-      submitPermissionReply: vi.fn(), listProviderAuth: vi.fn(), listModels: vi.fn(), authorizeProviderOAuth: vi.fn(),
+      submitPermissionReply: vi.fn(), listProviderAuth: vi.fn(), listModels: vi.fn(), setModel: vi.fn(), authorizeProviderOAuth: vi.fn(),
       completeProviderOAuth: vi.fn()
     };
     let messageId = 200;
