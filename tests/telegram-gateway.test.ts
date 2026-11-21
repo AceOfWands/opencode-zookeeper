@@ -39,7 +39,8 @@ function setup() {
   const registry = {
     getByTopic: vi.fn((id: string) => id === "7"
       ? { id: "agent-7", displayName: "Agent", status: "running" }
-      : id === "8" ? { id: "agent-8", displayName: "Other", status: "idle" } : undefined)
+      : id === "8" ? { id: "agent-8", displayName: "Other", status: "idle" } : undefined),
+    update: vi.fn()
   };
   const onMessage = vi.fn(async (_id: string, text: string) => `response: ${text}`);
   const callbacks = {
@@ -230,6 +231,22 @@ describe("Telegram private topics", () => {
       { chat_id: "123", message_thread_id: 7, text: "response: hello", parse_mode: "HTML" },
       { chat_id: "123", message_thread_id: 8, text: "response: second", parse_mode: "HTML" }
     ]);
+  });
+
+  it("renames the agent when its Telegram topic is renamed", async () => {
+    const { gateway, registry, onMessage } = setup();
+    await gateway.handleUpdate({
+      update_id: 1,
+      message: {
+        message_id: 10,
+        message_thread_id: 7,
+        chat: { id: 123, type: "private" },
+        from: { id: 123, is_bot: false },
+        forum_topic_edited: { name: "Renamed Agent" }
+      }
+    } as never);
+    expect(registry.update).toHaveBeenCalledWith("agent-7", { displayName: "Renamed Agent" });
+    expect(onMessage).not.toHaveBeenCalled();
   });
 
   it("sends plain text when Telegram rich text mode is disabled", async () => {

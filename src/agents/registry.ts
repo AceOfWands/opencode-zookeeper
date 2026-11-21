@@ -55,11 +55,16 @@ export class AgentRegistry {
     return saved.opencode_password;
   }
 
-  update(id: string, fields: Partial<Pick<AgentInstance, "status" | "containerId" | "opencodeUrl">>): void {
+  update(id: string, fields: Partial<Pick<AgentInstance, "status" | "containerId" | "opencodeUrl" | "displayName">>): void {
     const columns: string[] = [];
     const values: unknown[] = [];
     for (const [key, value] of Object.entries(fields)) {
-      const column = ({ status: "status", containerId: "container_id", opencodeUrl: "opencode_url" } as const)[key as keyof typeof fields];
+      const column = ({
+        status: "status",
+        containerId: "container_id",
+        opencodeUrl: "opencode_url",
+        displayName: "display_name"
+      } as const)[key as keyof typeof fields];
       if (column) { columns.push(`${column} = ?`); values.push(value ?? null); }
     }
     if (!columns.length) return;

@@ -28,6 +28,7 @@ interface TelegramMessage {
   text?: string;
   caption?: string;
   reply_to_message?: { message_id: number };
+  forum_topic_edited?: { name?: string };
   voice?: TelegramFile;
   audio?: TelegramFile;
   document?: TelegramFile;
@@ -387,6 +388,18 @@ export class TelegramGateway {
       || String(message.from.id) !== config.TELEGRAM_OWNER_USER_ID
       || String(message.chat.id) !== config.TELEGRAM_OWNER_USER_ID) return;
     const topicId = message.message_thread_id === undefined ? undefined : String(message.message_thread_id);
+    if (message.forum_topic_edited) {
+      if (topicId) {
+        const displayName = message.forum_topic_edited.name?.trim().slice(0, 60);
+        if (displayName) {
+          const instance = this.registry.getByTopic(topicId);
+          if (instance && instance.displayName !== displayName) {
+            this.registry.update(instance.id, { displayName });
+          }
+        }
+      }
+      return;
+    }
     try {
       const text = message.text ?? message.caption ?? "";
       if (text.startsWith("/")) {
