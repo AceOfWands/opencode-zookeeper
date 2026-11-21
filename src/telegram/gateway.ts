@@ -36,9 +36,6 @@ interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
   callback_query?: TelegramCallbackQuery;
-  forum_topic_deleted?: {
-    message_thread_id: number;
-  };
 }
 
 interface TelegramCallbackQuery {
@@ -56,7 +53,6 @@ interface InteractionCallbacks {
   listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
   completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
-  onTopicDeleted?: (topicId: string) => Promise<void>;
 }
 
 const MAX_AUDIO_SIZE = 20 * 1024 * 1024;
@@ -163,7 +159,7 @@ export class TelegramGateway {
       try {
         const updates = await this.api<TelegramUpdate[]>("getUpdates", {
           ...(offset === undefined ? {} : { offset }), timeout: 25,
-          allowed_updates: ["message", "callback_query", "forum_topic_deleted"]
+          allowed_updates: ["message", "callback_query"]
         }, signal);
         for (const update of updates) {
           offset = update.update_id + 1;
@@ -351,13 +347,6 @@ export class TelegramGateway {
   }
 
   async handleUpdate(update: TelegramUpdate): Promise<void> {
-    if (update.forum_topic_deleted) {
-      const topicId = String(update.forum_topic_deleted.message_thread_id);
-      if (topicId && this.callbacks.onTopicDeleted) {
-        await this.callbacks.onTopicDeleted(topicId);
-      }
-      return;
-    }
     if (update.callback_query) {
       await this.handleCallbackQuery(update.callback_query);
       return;

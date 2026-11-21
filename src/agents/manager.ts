@@ -139,9 +139,6 @@ export class AgentManager {
     await this.lifecycle.destroy(id);
   }
 
-  async destroyByTopic(topicId: string): Promise<void> {
-    await this.lifecycle.destroyByTopic(topicId);
-  }
 
   async recover(): Promise<void> {
     await this.lifecycle.recover();

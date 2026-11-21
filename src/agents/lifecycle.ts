@@ -30,8 +30,6 @@ function toHostPath(containerPath: string, containerRoot: string, hostRoot: stri
 }
 
 export class AgentLifecycleService {
-  private readonly destroyedAgents = new Set<string>();
-
   constructor(
     private readonly catalog: IdentityCatalog,
     private readonly provisioner: IdentityProvisioner,
@@ -303,9 +301,6 @@ export class AgentLifecycleService {
   async destroy(id: string, deleteTopic = true): Promise<void> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
-    if (this.destroyedAgents.has(id)) return;
-    this.destroyedAgents.add(id);
-    try {
     this.interactions.stopOpenCodeEventWatcher(id);
     if (instance.containerId) {
       await this.runtime.remove(instance.containerId);
@@ -317,16 +312,8 @@ export class AgentLifecycleService {
     }
     await fs.rm(path.join(config.instanceRoot, id), { recursive: true, force: true });
     this.registry.remove(id);
-    } finally {
-      this.destroyedAgents.delete(id);
-    }
   }
 
-  async destroyByTopic(topicId: string): Promise<void> {
-    const instance = this.registry.getByTopic(topicId);
-    if (!instance) return;
-    await this.destroy(instance.id, false);
-  }
 
   async recover(): Promise<void> {
     for (const instance of this.registry.list()) {

@@ -72,31 +72,6 @@ afterEach(() => {
 });
 
 describe("Telegram private topics", () => {
-  it("destroys the mapped agent when the Telegram topic is deleted manually", async () => {
-    const onTopicDeleted = vi.fn().mockResolvedValue(undefined);
-    const gateway = new TelegramGateway(
-      { getByTopic: vi.fn() } as never,
-      { list: vi.fn().mockResolvedValue([]) } as never,
-      vi.fn(),
-      vi.fn(),
-      {
-        getPendingByThread: vi.fn(),
-        submitAnswer: vi.fn(),
-        getPendingPermissionByThread: vi.fn(),
-        submitPermissionReply: vi.fn(),
-        listProviderAuth: vi.fn(),
-        authorizeProviderOAuth: vi.fn(),
-        completeProviderOAuth: vi.fn(),
-        onTopicDeleted
-      }
-    );
-    await gateway.handleUpdate({
-      update_id: 1,
-      forum_topic_deleted: { message_thread_id: 77 }
-    } as never);
-    expect(onTopicDeleted).toHaveBeenCalledWith("77");
-  });
-
   it("posts question and permission choices as inline Telegram buttons", async () => {
     const { gateway, callbacks, fetchMock } = setup();
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({

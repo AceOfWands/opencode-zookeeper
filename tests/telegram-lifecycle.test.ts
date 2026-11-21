@@ -39,8 +39,6 @@ function setup() {
     }),
     update: vi.fn((_id: string, fields: object) => { agent = { ...agent, ...fields }; }),
     get: vi.fn(() => agent),
-    getByTopic: vi.fn((topicId: string) =>
-      (agent as { telegramTopicId?: string } | undefined)?.telegramTopicId === topicId ? agent : undefined),
     getOpenCodePassword: vi.fn(() => "password"),
     remove: vi.fn(() => { agent = undefined; })
   };
@@ -100,12 +98,4 @@ describe("Telegram agent lifecycle", () => {
     expect(telegram.postMessage).not.toHaveBeenCalled();
   });
 
-  it("destroys local resources without deleting an already deleted topic", async () => {
-    const { service, registry, runtime, telegram } = setup();
-    await service.create("test", "Agent");
-    await service.destroyByTopic("77");
-    expect(runtime.remove).toHaveBeenCalledWith("container");
-    expect(telegram.deleteTopic).not.toHaveBeenCalled();
-    expect(registry.remove).toHaveBeenCalledOnce();
-  });
 });

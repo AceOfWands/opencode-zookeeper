@@ -37,8 +37,7 @@ const telegram = new TelegramGateway(registry, catalog, async (instanceId, text)
   submitPermissionReply: (permission, userId, reply) => manager.replyToPermission(permission, userId, reply),
   listProviderAuth: instanceId => manager.listProviderAuth(instanceId),
   authorizeProviderOAuth: (instanceId, providerId) => manager.authorizeProviderOAuth(instanceId, providerId),
-  completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code),
-  onTopicDeleted: topicId => manager.destroyByTopic(topicId)
+  completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code)
 });
 manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, telegram, environmentSecrets);
 
@@ -46,8 +45,8 @@ const server = buildHttpServer(catalog, manager, registry, environmentSecrets);
 await server.listen({ port: config.PORT, host: "0.0.0.0" });
 logger.info({ port: config.PORT, runtime: config.CONTAINER_RUNTIME }, "Orchestrator HTTP API listening");
 
-await manager.recover();
 await telegram.start();
+await manager.recover();
 const stopWatchingContainerEvents = runtime.watchEvents(update => {
   if (registry.updateContainerStatus(update.containerId, update.status)) {
     logger.info({ containerId: update.containerId, status: update.status }, "Updated agent status from Docker event");
