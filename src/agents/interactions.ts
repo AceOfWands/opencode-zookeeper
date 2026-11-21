@@ -219,6 +219,24 @@ export class AgentInteractionService {
     });
   }
 
+  async getCurrentModel(instanceId: string): Promise<{ providerId: string; modelId: string; modelName?: string } | undefined> {
+    const state = JSON.parse(await fs.readFile(this.stateFile(instanceId), "utf8")) as InstanceState;
+    if (!state.sessionId) throw new Error("OpenCode session state is missing");
+    return await this.withOpenCodeClient(instanceId, async client => {
+      const session = await client.session(state.sessionId!);
+      const selected = session.data.model;
+      if (!selected) return undefined;
+      const providers = await client.providers();
+      const provider = providers.all.find(item => item.id === selected.providerID);
+      const model = provider?.models?.[selected.id];
+      return {
+        providerId: selected.providerID,
+        modelId: selected.id,
+        modelName: model?.name ?? model?.id ?? selected.id
+      };
+    });
+  }
+
   async authorizeProviderOAuth(instanceId: string, providerId: string): Promise<OpenCodeOAuthAuthorization> {
     return this.withOpenCodeClient(instanceId, async client => {
       const methods = await client.providerAuthMethods();

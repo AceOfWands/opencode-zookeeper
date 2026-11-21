@@ -55,6 +55,30 @@ it("uses the provider and OAuth endpoints with the selected auth method", async 
   }
 });
 
+it("reads the current model from session details", async () => {
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+    data: {
+      id: "session-1",
+      model: { id: "big-pickle", providerID: "opencode", variant: "default" }
+    }
+  }), { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    const result = await client.session("session-1");
+
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/session/session-1");
+    expect(result.data.model).toEqual({
+      id: "big-pickle",
+      providerID: "opencode",
+      variant: "default"
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("switches the model for a session", async () => {
   const fetchMock = vi.fn(async (_input: unknown, _init?: unknown) =>
     new Response(null, { status: 204 })

@@ -51,6 +51,7 @@ function setup() {
     listProviderAuth: vi.fn(),
     listModels: vi.fn(),
     setModel: vi.fn(),
+    getCurrentModel: vi.fn(),
     authorizeProviderOAuth: vi.fn(),
     completeProviderOAuth: vi.fn()
   };
@@ -152,6 +153,7 @@ describe("Telegram private topics", () => {
           expect.objectContaining({ command: "create" }),
           expect.objectContaining({ command: "identities" }),
           expect.objectContaining({ command: "models" }),
+          expect.objectContaining({ command: "model" }),
           expect.objectContaining({ command: "agent_oauth" })
         ])
       })
@@ -182,6 +184,23 @@ describe("Telegram private topics", () => {
     expect(sent()).toContainEqual(expect.objectContaining({
       message_thread_id: 7,
       text: "Available models (page 1):\ngithub-copilot/gpt-4o - GPT-4o\nanthropic/claude-sonnet - Claude Sonnet"
+    }));
+  });
+
+  it("shows the current model in an agent topic", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.getCurrentModel.mockResolvedValue({
+      providerId: "github-copilot",
+      modelId: "gpt-4o",
+      modelName: "GPT-4o"
+    });
+
+    await gateway.handleUpdate(message(7, "/model") as never);
+
+    expect(callbacks.getCurrentModel).toHaveBeenCalledWith("agent-7");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: "Current model: github-copilot/gpt-4o - GPT-4o"
     }));
   });
 
@@ -290,7 +309,7 @@ describe("Telegram private topics", () => {
     });
     const callbacks = {
       getPendingByThread: vi.fn(), submitAnswer: vi.fn(), getPendingPermissionByThread: vi.fn(),
-      submitPermissionReply: vi.fn(), listProviderAuth: vi.fn(), listModels: vi.fn(), setModel: vi.fn(), authorizeProviderOAuth: vi.fn(),
+      submitPermissionReply: vi.fn(), listProviderAuth: vi.fn(), listModels: vi.fn(), setModel: vi.fn(), getCurrentModel: vi.fn(), authorizeProviderOAuth: vi.fn(),
       completeProviderOAuth: vi.fn()
     };
     let messageId = 200;

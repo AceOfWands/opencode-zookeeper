@@ -62,6 +62,7 @@ interface InteractionCallbacks {
   listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
   listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
   setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
+  getCurrentModel: (instanceId: string) => Promise<{ providerId: string; modelId: string; modelName?: string } | undefined>;
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
   completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
 }
@@ -158,6 +159,7 @@ export class TelegramGateway {
         { command: "identities", description: "List available identities" },
         { command: "agent_create", description: "Create an agent with explicit arguments" },
         { command: "models", description: "List or search available models in an agent topic" },
+        { command: "model", description: "Show the current model in an agent topic" },
         { command: "agent_oauth", description: "Manage provider OAuth" }
       ]
     });
@@ -582,6 +584,25 @@ export class TelegramGateway {
       await this.send(topicId, `Creating ${displayName}...`);
       const instance = await this.createAgent(identityId, displayName);
       await this.send(topicId, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
+    } else if (command === "/model") {
+      const instance = topicId && this.registry.getByTopic(topicId);
+      if (!instance) {
+        await this.send(topicId, "Use this command in an agent topic.");
+        return;
+      }
+      if (args.length !== 0) {
+        await this.send(topicId, "Usage: /model");
+        return;
+      }
+      try {
+        const model = await this.callbacks.getCurrentModel(instance.id);
+        await this.send(topicId, model
+          ? `Current model: ${model.providerId}/${model.modelId}${model.modelName ? ` - ${model.modelName}` : ""}`
+          : "No model has been selected for this agent.");
+      } catch (error) {
+        logger.error({ err: error, topicId, instanceId: instance.id }, "Get current model failed");
+        await this.send(topicId, "Could not get the current model. Check the orchestrator logs.");
+      }
     } else if (command === "/models") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {

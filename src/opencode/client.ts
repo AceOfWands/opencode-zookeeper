@@ -1,4 +1,13 @@
-export interface OpenCodeSession { id: string; title?: string }
+export interface OpenCodeSession {
+  id: string;
+  title?: string;
+  model?: {
+    id: string;
+    providerID: string;
+    variant?: string;
+  };
+}
+export interface OpenCodeSessionResponse { data: OpenCodeSession }
 export interface OpenCodeMessage { info?: { id?: string; role?: string }; parts?: Array<{ type?: string; text?: string }> }
 export interface OpenCodeModel { id?: string; name?: string }
 export interface OpenCodeProvider { id: string; name: string; models?: Record<string, OpenCodeModel> }
@@ -116,6 +125,9 @@ export class OpenCodeClient {
   }
   createSession(title: string): Promise<OpenCodeSession> {
     return this.request("POST", "/session", { title });
+  }
+  session(sessionId: string): Promise<OpenCodeSessionResponse> {
+    return this.request("GET", `/api/session/${encodeURIComponent(sessionId)}`);
   }
   switchSessionModel(sessionId: string, providerId: string, modelId: string): Promise<void> {
     return this.request("POST", `/api/session/${encodeURIComponent(sessionId)}/model`, {

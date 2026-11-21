@@ -74,6 +74,10 @@ export class AgentManager {
     await this.interactions.setModel(instanceId, providerId, modelId);
   }
 
+  async getCurrentModel(instanceId: string): Promise<{ providerId: string; modelId: string; modelName?: string } | undefined> {
+    return this.interactions.getCurrentModel(instanceId);
+  }
+
   async authorizeProviderOAuth(instanceId: string, providerId: string): Promise<OpenCodeOAuthAuthorization> {
     return this.interactions.authorizeProviderOAuth(instanceId, providerId);
   }
