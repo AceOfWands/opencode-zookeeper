@@ -12,7 +12,7 @@ export interface EditableIdentity {
   instructions: string;
   userData: string;
   opencodeConfig: Record<string, unknown>;
-  outputs: { text: true; files: boolean; git: { update: boolean; push: boolean; checkout: boolean; branches: boolean } };
+  outputs: { text: true; files: boolean; git: { update: boolean; push: boolean; checkout: boolean; create_branch: boolean; branches: boolean } };
   environment: EnvironmentEditorEntry[];
   ssh?: {
     key_ref: string;
@@ -55,6 +55,7 @@ export class IdentityCatalogEditor {
           update: resolved.manifest.outputs?.git?.update ?? false,
           push: resolved.manifest.outputs?.git?.push ?? false,
           checkout: resolved.manifest.outputs?.git?.checkout ?? false,
+          create_branch: resolved.manifest.outputs?.git?.create_branch ?? false,
           branches: resolved.manifest.outputs?.git?.branches ?? false
         }
       },

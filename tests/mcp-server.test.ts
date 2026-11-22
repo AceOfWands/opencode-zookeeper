@@ -25,7 +25,7 @@ describe("agent MCP server", () => {
       gitRepositoryAction,
       toolCapabilities: vi.fn().mockResolvedValue({
         files: true,
-        git: { update: true, push: true, checkout: true, branches: true }
+        git: { update: true, push: true, checkout: true, create_branch: true, branches: true }
       })
     } as never, registry as never);
     const address = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -42,6 +42,7 @@ describe("agent MCP server", () => {
         "zookeeper-git-update",
         "zookeeper-git-push",
         "zookeeper-git-checkout",
+        "zookeeper-git-create-branch",
         "zookeeper-git-list-branches"
       ]));
 
@@ -56,6 +57,11 @@ describe("agent MCP server", () => {
         arguments: { repository: "service", branch: "feature/fix" }
       });
       expect(gitRepositoryAction).toHaveBeenCalledWith(agentId, "checkout", "service", "feature/fix");
+      await client.callTool({
+        name: "zookeeper-git-create-branch",
+        arguments: { repository: "service", base: "main", branch: "feature/login" }
+      });
+      expect(gitRepositoryAction).toHaveBeenCalledWith(agentId, "create_branch", "service", "feature/login", "main");
       await client.callTool({
         name: "zookeeper-git-list-branches",
         arguments: { repository: "service" }

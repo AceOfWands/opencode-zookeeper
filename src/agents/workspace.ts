@@ -13,7 +13,7 @@ import type { AgentRegistry } from "./registry.js";
 import type { TelegramGateway } from "../telegram/gateway.js";
 
 const MAX_TELEGRAM_FILE_SIZE = 50 * 1024 * 1024;
-export type GitRepositoryAction = "update" | "push" | "checkout" | "branches";
+export type GitRepositoryAction = "update" | "push" | "checkout" | "create_branch" | "branches";
 
 export interface AgentToolCapabilities {
   files: boolean;
@@ -141,6 +141,7 @@ export class AgentWorkspaceService {
         update: snapshot.manifest?.outputs?.git?.update === true,
         push: snapshot.manifest?.outputs?.git?.push === true,
         checkout: snapshot.manifest?.outputs?.git?.checkout === true,
+        create_branch: snapshot.manifest?.outputs?.git?.create_branch === true,
         branches: snapshot.manifest?.outputs?.git?.branches === true
       }
     };
@@ -247,7 +248,8 @@ export class AgentWorkspaceService {
     id: string,
     action: GitRepositoryAction,
     requestedDestination: string,
-    branch?: string
+    branch?: string,
+    base?: string
   ): Promise<string> {
     const instance = this.registry.get(id);
     if (!instance) throw new Error("Agent not found");
@@ -277,6 +279,14 @@ export class AgentWorkspaceService {
     }
     if (action === "checkout" && (!branch || branch.length > 255 || /[\u0000-\u0020\u007f]/.test(branch))) {
       throw new Error("A valid branch name is required");
+    }
+    if (action === "create_branch") {
+      if (!branch || branch.length > 255 || /[\u0000-\u0020\u007f]/.test(branch)) {
+        throw new Error("A valid new branch name is required");
+      }
+      if (!base || base.length > 255 || /[\u0000-\u0020\u007f]/.test(base)) {
+        throw new Error("A valid existing base branch name is required");
+      }
     }
 
     const workspace = await fs.realpath(path.join(root, "workspace"));
@@ -466,7 +476,7 @@ export class AgentWorkspaceService {
       });
     }
 
-    return runInHelper(action === "push" || action === "checkout" || action === "branches", async helperId => {
+    return runInHelper(action === "push" || action === "checkout" || action === "create_branch" || action === "branches", async helperId => {
       await assertGitRoot(helperId);
       if (action === "branches") {
         const remote = await runGit(helperId, ["remote", "get-url", "origin"]);
@@ -483,6 +493,47 @@ export class AgentWorkspaceService {
         return branches.length > 0
           ? branches.join("\n")
           : "No remote branches found.";
+      }
+      if (action === "create_branch") {
+        const branchCheck = await runGit(helperId, ["check-ref-format", "--branch", branch!]);
+        if (branchCheck.exitCode !== 0) throw new Error("Invalid new branch name");
+        const baseCheck = await runGit(helperId, ["check-ref-format", "--branch", base!]);
+        if (baseCheck.exitCode !== 0) throw new Error("Invalid base branch name");
+
+        const existingBranch = await runGit(helperId, [
+          "show-ref", "--verify", "--quiet", `refs/heads/${branch}`
+        ]);
+        if (existingBranch.exitCode === 0) throw new Error(`Local branch ${branch} already exists`);
+        if (existingBranch.exitCode !== 0 && existingBranch.exitCode !== 1) {
+          throwGitError(existingBranch, "local branch lookup");
+        }
+
+        const remote = await runGit(helperId, ["remote", "get-url", "origin"]);
+        throwGitError(remote, "remote lookup");
+        if (remote.output.trim() !== repository.url) {
+          throw new Error("Git origin does not match the repository URL configured for this identity");
+        }
+
+        let baseRef = `refs/heads/${base}`;
+        const localBase = await runGit(helperId, [
+          "show-ref", "--verify", "--quiet", baseRef
+        ]);
+        if (localBase.exitCode === 0) {
+          baseRef = base!;
+        } else if (localBase.exitCode === 1) {
+          const fetched = await runGit(helperId, [
+            "fetch", "--upload-pack=git-upload-pack", "origin",
+            `+refs/heads/${base}:refs/remotes/origin/${base}`
+          ], true);
+          throwGitError(fetched, "base branch fetch");
+          baseRef = `refs/remotes/origin/${base}`;
+        } else {
+          throwGitError(localBase, "base branch lookup");
+        }
+
+        const result = await runGit(helperId, ["switch", "-c", branch!, baseRef]);
+        throwGitError(result, "create branch");
+        return result.output.trim() || `Git branch ${branch} created from ${base} for ${requestedDestination}.`;
       }
       if (action === "checkout") {
         const branchResult = await runGit(helperId, ["check-ref-format", "--branch", branch!]);

@@ -135,7 +135,7 @@ export default function App() {
       instructions: "# Agent instructions\n\nDescribe the role, responsibilities and working principles of this agent.",
       userData: "",
       opencodeConfig: {},
-      outputs: { text: true, files: false, git: { update: false, push: false, checkout: false, branches: false } },
+      outputs: { text: true, files: false, git: { update: false, push: false, checkout: false, create_branch: false, branches: false } },
       environment: [],
       repositories: [],
       skills: [],
@@ -201,6 +201,7 @@ export default function App() {
             update: draft.gitUpdate,
             push: draft.gitPush,
             checkout: draft.gitCheckout,
+            create_branch: draft.gitCreateBranch,
             branches: draft.gitBranches
           }
         },

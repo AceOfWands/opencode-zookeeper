@@ -85,6 +85,28 @@ export function registerAgentMcpServer(
         branch: z.string().min(1).max(255).describe("Local or remote branch name.")
       });
     }
+    if (capabilities.git.create_branch) {
+      server.registerTool("zookeeper-git-create-branch", {
+        title: "Create Git branch",
+        description: "Create a new local branch starting from an existing local or remote branch.",
+        inputSchema: {
+          repository: z.string().min(1).max(512).describe("Exact configured repository destination inside /workspace."),
+          base: z.string().min(1).max(255).describe("Existing local or remote base branch name."),
+          branch: z.string().min(1).max(255).describe("Name of the new local branch.")
+        }
+      }, async ({ repository, base, branch }) => {
+        try {
+          const result = await manager.gitRepositoryAction(token, "create_branch", repository, branch, base);
+          return { content: [{ type: "text", text: result }] };
+        } catch (error) {
+          logger.error({ err: error, agentId: token, action: "create_branch", repository }, "MCP Git branch creation failed");
+          return {
+            isError: true,
+            content: [{ type: "text", text: error instanceof Error ? error.message : "Git branch creation failed" }]
+          };
+        }
+      });
+    }
     if (capabilities.git.branches) {
       registerGitTool("branches", "List remote branches", "List branch names available on the configured origin remote.", {
         repository: z.string().min(1).max(512).describe("Exact configured repository destination inside /workspace.")

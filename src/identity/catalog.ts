@@ -27,9 +27,10 @@ const ManifestSchema = z.object({
       update: z.boolean().default(false),
       push: z.boolean().default(false),
       checkout: z.boolean().default(false),
+      create_branch: z.boolean().default(false),
       branches: z.boolean().default(false)
-    }).default({ update: false, push: false, checkout: false, branches: false })
-  }).default({ text: true, files: false, git: { update: false, push: false, checkout: false, branches: false } }),
+    }).default({ update: false, push: false, checkout: false, create_branch: false, branches: false })
+  }).default({ text: true, files: false, git: { update: false, push: false, checkout: false, create_branch: false, branches: false } }),
   user_data: z.string().max(200_000).optional(),
   environment: IdentityEnvironmentSchema.default({}),
   ssh: z.object({

@@ -29,7 +29,7 @@ describe("agent Git tools", () => {
     const agentRoot = path.join(tempRoot, agentId);
     await mkdir(path.join(agentRoot, "workspace", "service"), { recursive: true });
     await writeFile(path.join(agentRoot, "identity-snapshot.json"), JSON.stringify({
-      manifest: { outputs: { git: { update: true, push: true, checkout: true, branches: true } } },
+      manifest: { outputs: { git: { update: true, push: true, checkout: true, create_branch: true, branches: true } } },
       repositories: [{ url: "https://example.test/service.git", destination: "service" }]
     }));
 
@@ -41,6 +41,9 @@ describe("agent Git tools", () => {
       }
       if (args[0] === "rev-parse") return { output: "origin/main\n", exitCode: 0 };
       if (args[0] === "show-ref" && args[3] === "refs/heads/feature/remote") {
+        return { output: "", exitCode: 1 };
+      }
+      if (args[0] === "show-ref" && args[3] === "refs/heads/feature/login") {
         return { output: "", exitCode: 1 };
       }
       if (args[0] === "show-ref" && args[3] === "refs/remotes/origin/feature/remote") {
@@ -74,11 +77,12 @@ describe("agent Git tools", () => {
     await manager.gitRepositoryAction(agentId, "push", "service");
     await manager.gitRepositoryAction(agentId, "checkout", "service", "feature/fix");
     await manager.gitRepositoryAction(agentId, "checkout", "service", "feature/remote");
+    await manager.gitRepositoryAction(agentId, "create_branch", "service", "feature/login", "main");
     await manager.gitRepositoryAction(agentId, "branches", "service");
 
-    expect(create).toHaveBeenCalledTimes(6);
-    expect(start).toHaveBeenCalledTimes(6);
-    expect(remove).toHaveBeenCalledTimes(6);
+    expect(create).toHaveBeenCalledTimes(7);
+    expect(start).toHaveBeenCalledTimes(7);
+    expect(remove).toHaveBeenCalledTimes(7);
     expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({
       image: config.AGENT_IMAGE,
       env: {},
@@ -114,6 +118,9 @@ describe("agent Git tools", () => {
     ], "/workspace/service", expect.any(Object));
     expect(exec).toHaveBeenCalledWith("git-helper", "git", [
       "config", "--local", "branch.feature/remote.merge", "refs/heads/feature/remote"
+    ], "/workspace/service", expect.any(Object));
+    expect(exec).toHaveBeenCalledWith("git-helper", "git", [
+      "switch", "-c", "feature/login", "main"
     ], "/workspace/service", expect.any(Object));
     expect(exec).toHaveBeenCalledWith("git-helper", "git", [
       "ls-remote", "--heads", "origin"

@@ -25,7 +25,7 @@ describe("identity environment persistence", () => {
       instructions: "Test instructions",
       userData: "#!/bin/sh\necho initialized",
       opencodeConfig: {},
-      outputs: { text: true, files: true, git: { update: true, push: false, checkout: true } },
+      outputs: { text: true, files: true, git: { update: true, push: false, checkout: true, create_branch: false, branches: false } },
       environment: { OPENAI_API_KEY: "identity-key" },
       repositories: [],
       skills: []
@@ -37,7 +37,7 @@ describe("identity environment persistence", () => {
     expect(identity.manifest.outputs).toEqual({
       text: true,
       files: true,
-      git: { update: true, push: false, checkout: true }
+      git: { update: true, push: false, checkout: true, create_branch: false, branches: false }
     });
   });
 

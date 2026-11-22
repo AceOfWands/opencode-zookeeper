@@ -146,9 +146,10 @@ export class AgentManager {
     id: string,
     action: GitRepositoryAction,
     requestedDestination: string,
-    branch?: string
+    branch?: string,
+    base?: string
   ): Promise<string> {
-    return this.workspace.gitRepositoryAction(id, action, requestedDestination, branch);
+    return this.workspace.gitRepositoryAction(id, action, requestedDestination, branch, base);
   }
 
   isProcessingInteraction(id: string): boolean {
