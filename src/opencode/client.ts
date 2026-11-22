@@ -129,6 +129,9 @@ export class OpenCodeClient {
   session(sessionId: string): Promise<OpenCodeSessionResponse> {
     return this.request("GET", `/api/session/${encodeURIComponent(sessionId)}`);
   }
+  renameSession(sessionId: string, title: string): Promise<void> {
+    return this.request("PATCH", `/api/session/${encodeURIComponent(sessionId)}`, { title });
+  }
   switchSessionModel(sessionId: string, providerId: string, modelId: string): Promise<void> {
     return this.request("POST", `/api/session/${encodeURIComponent(sessionId)}/model`, {
       model: { providerID: providerId, id: modelId }

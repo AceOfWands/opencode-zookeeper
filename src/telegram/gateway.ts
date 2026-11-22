@@ -67,6 +67,7 @@ interface InteractionCallbacks {
   listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
   listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
   setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
+  createNewSession: (instanceId: string, oldSessionTitle?: string) => Promise<{ id: string; title?: string }>;
   getCurrentModel: (instanceId: string) => Promise<{ providerId: string; modelId: string; modelName?: string } | undefined>;
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
   completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
@@ -111,6 +112,7 @@ export class TelegramGateway {
     max: 100,
     ttl: this.modelCacheTtlMs
   });
+  private newSessionWizard?: { instanceId: string; topicId: string };
   private creationWizard?: {
     step: "identity" | "name" | "confirm";
     identities: Array<{ id: string; name: string }>;
@@ -175,6 +177,7 @@ export class TelegramGateway {
         { command: "agent_create", description: "Create an agent with explicit arguments" },
         { command: "models", description: "List or search available models in an agent topic" },
         { command: "model", description: "Show the current model in an agent topic" },
+        { command: "new_session", description: "Create a new OpenCode session for this agent" },
         { command: "agent_oauth", description: "Manage provider OAuth" },
         { command: "reboot", description: "Reboot this agent" }
       ]
@@ -535,6 +538,10 @@ export class TelegramGateway {
         await this.finishWizardName(text);
         return;
       }
+      if (topicId && this.newSessionWizard?.topicId === topicId) {
+        await this.finishNewSessionName(topicId, text);
+        return;
+      }
       if (!topicId) return;
       const instance = this.registry.getByTopic(topicId);
       if (!instance || !["running", "idle", "stopped"].includes(instance.status)) return;
@@ -740,6 +747,22 @@ export class TelegramGateway {
         logger.error({ err: error, topicId, instanceId: instance.id }, "Get current model failed");
         await this.send(topicId, "Could not get the current model. Check the orchestrator logs.");
       }
+    } else if (command === "/new-session" || command === "/new_session") {
+      const instance = topicId && this.registry.getByTopic(topicId);
+      if (!instance) {
+        await this.send(topicId, "Use this command in an agent topic.");
+        return;
+      }
+      if (args.length !== 0) {
+        await this.send(topicId, "Usage: /new-session");
+        return;
+      }
+      this.newSessionWizard = { instanceId: instance.id, topicId };
+      await this.sendWithKeyboard(
+        topicId,
+        "How should the current session be named before creating a new one? Send a name (1-100 characters), or skip.",
+        [[{ text: "Skip", callback_data: "ans_skip" }]]
+      );
     } else if (command === "/models") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {
@@ -853,6 +876,32 @@ export class TelegramGateway {
         }])
       }
     });
+  }
+
+  private async finishNewSessionName(topicId: string, text: string): Promise<void> {
+    const wizard = this.newSessionWizard;
+    if (!wizard || wizard.topicId !== topicId) return;
+    const title = text.trim();
+    if (!title) {
+      await this.send(topicId, "Enter a session name of 1-100 characters, or use Skip.");
+      return;
+    }
+    if (title.length > 100) {
+      await this.send(topicId, "Session names are limited to 100 characters.");
+      return;
+    }
+    await this.completeNewSession(wizard.instanceId, topicId, title);
+  }
+
+  private async completeNewSession(instanceId: string, topicId: string, oldSessionTitle?: string): Promise<void> {
+    this.newSessionWizard = undefined;
+    try {
+      const session = await this.callbacks.createNewSession(instanceId, oldSessionTitle);
+      await this.send(topicId, `New session created and selected: ${session.id}${session.title ? ` - ${session.title}` : ""}${oldSessionTitle ? `\nPrevious session renamed: ${oldSessionTitle}` : ""}`);
+    } catch (error) {
+      logger.error({ err: error, topicId, instanceId }, "Create new OpenCode session failed");
+      await this.send(topicId, "Could not create a new session. Check the orchestrator logs.");
+    }
   }
 
   private async finishWizardName(text: string): Promise<void> {
@@ -1106,6 +1155,16 @@ export class TelegramGateway {
     const topicId = callback.message?.message_thread_id === undefined
       ? undefined
       : String(callback.message.message_thread_id);
+    if (topicId && data === "ans_skip") {
+      const wizard = this.newSessionWizard;
+      if (!wizard || wizard.topicId !== topicId) {
+        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This request expired.", show_alert: true });
+        return;
+      }
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Skipping session name..." });
+      await this.completeNewSession(wizard.instanceId, topicId);
+      return;
+    }
     if (topicId && data?.startsWith("ams:")) {
       await this.handleModelSetCallback(callback, topicId);
       return;

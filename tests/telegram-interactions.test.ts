@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -90,4 +90,45 @@ it("persists and resolves Telegram question and permission replies against the a
   expect(fetchMock).toHaveBeenCalledWith(
     "http://opencode/session/session/permissions/permission", expect.objectContaining({ body: JSON.stringify({ response: "always" }) })
   );
+});
+
+it("creates and persists a new selected session", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "telegram-new-session-"));
+  process.env.DATABASE_PATH = path.join(root, "db.sqlite");
+  process.env.TELEGRAM_BOT_TOKEN = "test-token";
+  process.env.TELEGRAM_OWNER_USER_ID = "123";
+  vi.resetModules();
+  const [{ config }, { closeDatabase: close }, { AgentRegistry }, { AgentInteractionService }, { AgentActivityCoordinator }] =
+    await Promise.all([
+      import("../src/config.js"), import("../src/db.js"), import("../src/agents/registry.js"),
+      import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+    ]);
+  closeDatabase = close;
+  config.instanceRoot = root;
+  const registry = new AgentRegistry();
+  registry.registerIdentity({ id: "identity", version: "1", name: "Identity", root, fingerprint: "test" });
+  registry.create({
+    id: "agent", identityId: "identity", identityVersion: "1", displayName: "Agent",
+    containerName: "container", workspacePath: root, statePath: root, topicId: "77"
+  });
+  registry.update("agent", { status: "running", containerId: "container", opencodeUrl: "http://opencode" });
+  await mkdir(path.join(root, "agent"), { recursive: true });
+  await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+    identityFingerprint: "test", sessionId: "old-session"
+  }));
+  const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
+    if (String(init?.method) === "POST" && String(_input).endsWith("/session")) {
+      return new Response(JSON.stringify({ id: "new-session", title: "Agent - agent" }), { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const service = new AgentInteractionService(registry, {} as never, new AgentActivityCoordinator(), vi.fn());
+
+  const session = await service.createNewSession("agent");
+  const state = JSON.parse(await readFile(path.join(root, "agent", "instance-state.json"), "utf8")) as { sessionId?: string };
+
+  expect(session.id).toBe("new-session");
+  expect(state.sessionId).toBe("new-session");
+  expect(fetchMock).toHaveBeenCalledWith("http://opencode/session", expect.objectContaining({ method: "POST" }));
 });

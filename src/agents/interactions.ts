@@ -15,7 +15,8 @@ import {
   OpenCodeClient,
   type OpenCodePermissionReply,
   type OpenCodeOAuthAuthorization,
-  type OpenCodeProvider
+  type OpenCodeProvider,
+  type OpenCodeSession
 } from "../opencode/client.js";
 
 export class DraftGenerationStoppedError extends Error {
@@ -348,6 +349,31 @@ export class AgentInteractionService {
       const state = JSON.parse(await fs.readFile(this.stateFile(instanceId), "utf8")) as InstanceState;
       if (!state.sessionId) throw new Error("OpenCode session state is missing");
       await client.switchSessionModel(state.sessionId, providerId, modelId);
+    });
+  }
+
+  async createNewSession(instanceId: string, oldSessionTitle?: string): Promise<OpenCodeSession> {
+    return await this.withOpenCodeClient(instanceId, async client => {
+      const instance = this.registry.get(instanceId);
+      if (!instance) throw new Error("Agent not found");
+      const statePath = this.stateFile(instanceId);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      if (oldSessionTitle?.trim()) {
+        if (!state.sessionId) throw new Error("OpenCode session state is missing");
+        await client.renameSession(state.sessionId, oldSessionTitle.trim());
+      }
+      const session = await client.createSession(`${instance.displayName} - ${instanceId.slice(0, 8)}`);
+      await updateInstanceState<InstanceState>(
+        statePath,
+        state => {
+          state.sessionId = session.id;
+          state.lastInteractionAt = Date.now();
+        },
+        { identityFingerprint: "", sessionId: session.id }
+      );
+      this.stopOpenCodeEventWatcher(instanceId);
+      this.startOpenCodeEventWatcher(instanceId, client, session.id);
+      return session;
     });
   }
 

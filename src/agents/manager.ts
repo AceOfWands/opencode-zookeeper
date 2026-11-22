@@ -74,6 +74,10 @@ export class AgentManager {
     await this.interactions.setModel(instanceId, providerId, modelId);
   }
 
+  async createNewSession(instanceId: string, oldSessionTitle?: string): Promise<{ id: string; title?: string }> {
+    return await this.interactions.createNewSession(instanceId, oldSessionTitle);
+  }
+
   async getCurrentModel(instanceId: string): Promise<{ providerId: string; modelId: string; modelName?: string } | undefined> {
     return this.interactions.getCurrentModel(instanceId);
   }

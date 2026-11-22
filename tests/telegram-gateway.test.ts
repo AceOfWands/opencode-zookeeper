@@ -54,6 +54,7 @@ function setup() {
     getCurrentModel: vi.fn(),
     authorizeProviderOAuth: vi.fn(),
     completeProviderOAuth: vi.fn(),
+    createNewSession: vi.fn(async () => ({ id: "session-new", title: "Agent - agent-7" })),
     restartAgent: vi.fn(async () => {})
   };
   const gateway = new TelegramGateway(registry as never, { list: vi.fn().mockResolvedValue([]) } as never,
@@ -231,6 +232,72 @@ describe("Telegram private topics", () => {
       message_thread_id: 7,
       text: "Agent rebooted."
     }));
+  });
+
+  it("asks for the old session name before creating a new session", async () => {
+    const { gateway, callbacks, sent } = setup();
+
+    await gateway.handleUpdate(message(7, "/new-session") as never);
+
+    expect(callbacks.createNewSession).not.toHaveBeenCalled();
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining("How should the current session be named"),
+      reply_markup: expect.objectContaining({ inline_keyboard: [[expect.objectContaining({ text: "Skip" })]] })
+    }));
+
+    await gateway.handleUpdate(message(7, "Research on auth") as never);
+
+    expect(callbacks.createNewSession).toHaveBeenCalledWith("agent-7", "Research on auth");
+  });
+
+  it("creates and selects a new session through the Skip button", async () => {
+    const { gateway, callbacks, sent } = setup();
+
+    await gateway.handleUpdate(message(7, "/new-session") as never);
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "new-session-skip",
+        from: { id: 123, is_bot: false },
+        message: {
+          message_id: 501,
+          message_thread_id: 7,
+          chat: { id: 123, type: "private" }
+        },
+        data: "ans_skip"
+      }
+    } as never);
+
+    expect(callbacks.createNewSession).toHaveBeenCalledWith("agent-7", undefined);
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining("New session created and selected")
+    }));
+  });
+
+  it("creates and selects a new session for the agent topic", async () => {
+    const { gateway, callbacks, sent } = setup();
+
+    await gateway.handleUpdate(message(7, "/new-session") as never);
+    await gateway.handleUpdate(message(7, "Named session") as never);
+
+    expect(callbacks.createNewSession).toHaveBeenCalledWith("agent-7", "Named session");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining("New session created and selected: session-new - Agent - agent-7")
+    }));
+  });
+
+  it("only creates a session from an agent topic and accepts no arguments", async () => {
+    const { gateway, callbacks, sent } = setup();
+
+    await gateway.handleUpdate(message(99, "/new-session") as never);
+    await gateway.handleUpdate(message(7, "/new-session now") as never);
+
+    expect(callbacks.createNewSession).not.toHaveBeenCalled();
+    expect(sent().map(payload => payload.text)).toContain("Use this command in an agent topic.");
+    expect(sent().map(payload => payload.text)).toContain("Usage: /new-session");
   });
 
   it("only reboots an agent from its topic and accepts no arguments", async () => {
