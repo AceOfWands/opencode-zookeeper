@@ -463,12 +463,25 @@ export class TelegramGateway {
 
   async postPermission(topicId: string, displayName: string, request: OpenCodePermissionRequest): Promise<string> {
     const lines = [
-      `${displayName} is requesting permission.`, `Action: ${request.permission}`,
-      ...(request.message ? [`Details: ${request.message}`] : []),
-      "", "Requested resources:", ...(request.patterns.length ? request.patterns.map(value => `- ${value}`) : ["- No resource patterns provided"]),
-      "", 'Reply to the final message with "allow once", "deny"' + (request.always.length ? ', or "always allow".' : "."),
-      ...(request.always.length ? ["Persistent scope:", ...request.always.map(value => `- ${value}`)] : []),
-      ...(Object.keys(request.metadata).length ? ["", `Metadata: ${JSON.stringify(request.metadata)}`] : [])
+      `## **${displayName} needs permission**`,
+      "",
+      `**Action:** \`${request.permission}\``,
+      ...(request.message ? ["", `**Details:** ${request.message}`] : []),
+      "",
+      "### **Requested resources**",
+      ...(request.patterns.length
+        ? request.patterns.map(value => `- \`${value}\``)
+        : ["- _No resource patterns provided_"]),
+      ...(request.always.length
+        ? ["", "### **Persistent scope**", ...request.always.map(value => `- \`${value}\``)]
+        : []),
+      ...(Object.keys(request.metadata).length
+        ? ["", "### **Metadata**", `\`\`\`json\n${JSON.stringify(request.metadata, null, 2)}\n\`\`\``]
+        : []),
+      "",
+      "Choose an action below" + (request.always.length
+        ? " or reply with **allow once**, **deny**, or **always allow**."
+        : " or reply with **allow once** or **deny**.")
     ];
     const text = lines.join("\n");
     if (text.length > MAX_MESSAGE_LENGTH) {

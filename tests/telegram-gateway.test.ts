@@ -178,6 +178,25 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("formats permission requests with Markdown sections and code resources", async () => {
+    const { gateway, fetchMock } = setup();
+
+    await gateway.postPermission("7", "Agent", {
+      id: "permission-1", sessionID: "session", permission: "write",
+      patterns: ["/workspace/README.md"], always: ["/workspace/*"],
+      metadata: { tool: "edit" }, message: "Update the README"
+    });
+
+    const sentMessage = fetchMock.mock.calls
+      .map(([, options]) => options?.body ? JSON.parse(String(options.body)) : undefined)
+      .find(payload => payload?.text?.includes("needs permission"));
+
+    expect(sentMessage).toMatchObject({
+      parse_mode: "HTML",
+      text: expect.stringContaining("<b>Action:</b> <code>write</code>")
+    });
+  });
+
   it("shows slash commands and an inline main menu", async () => {
     const { gateway, fetchMock } = setup();
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
