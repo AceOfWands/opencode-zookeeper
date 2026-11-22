@@ -133,3 +133,19 @@ it("submits prompts asynchronously without waiting for the generated response", 
     vi.unstubAllGlobals();
   }
 });
+
+it("aborts an asynchronous session prompt", async () => {
+  const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await client.abortSession("session-1");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost/session/session-1/abort",
+      expect.objectContaining({ method: "POST" })
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

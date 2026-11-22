@@ -86,8 +86,16 @@ export class AgentManager {
     await this.interactions.completeProviderOAuth(instanceId, providerId, code);
   }
 
-  async sendMessage(id: string, text: string): Promise<string> {
-    return this.interactions.sendMessage(id, text);
+  async sendMessage(
+    id: string,
+    text: string,
+    draft?: { onText: (text: string) => void | Promise<void> }
+  ): Promise<string> {
+    return this.interactions.sendMessage(id, text, draft);
+  }
+
+  async stopDraft(id: string): Promise<void> {
+    await this.interactions.stopDraft(id);
   }
 
   getPendingQuestion(channelId: string, threadTs: string): PendingAgentQuestion | undefined {

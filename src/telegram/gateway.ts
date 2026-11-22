@@ -39,6 +39,11 @@ interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
   callback_query?: TelegramCallbackQuery;
+  stopped_message_generation?: {
+    chat: { id: number };
+    message_thread_id?: number;
+    draft_id: number;
+  };
 }
 
 interface TelegramCallbackQuery {
@@ -91,6 +96,8 @@ export class TelegramGateway {
   private polling?: Promise<void>;
   private readonly promptQueues = new Map<string, Promise<void>>();
   private nextInlineWidgetId = 1;
+  private nextDraftId = 1;
+  private readonly draftTargets = new Map<number, { topicId: string; instanceId: string }>();
   private readonly questionWidgets = new Map<number, {
     request: OpenCodeQuestionRequest;
     selections: string[][];
@@ -112,9 +119,14 @@ export class TelegramGateway {
   constructor(
     private readonly registry: AgentRegistry,
     private readonly catalog: IdentityCatalog,
-    private readonly onMessage: (instanceId: string, text: string) => Promise<string | void>,
+    private readonly onMessage: (
+      instanceId: string,
+      text: string,
+      draft?: { onText: (text: string) => void | Promise<void> }
+    ) => Promise<string | void>,
     private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>,
-    private readonly callbacks: InteractionCallbacks
+    private readonly callbacks: InteractionCallbacks,
+    private readonly onDraftStopped?: (instanceId: string) => Promise<void>
   ) {
     if (config.TRANSCRIPTION_API_KEY && config.TRANSCRIPTION_API_BASE_URL) {
       this.audioTranscriber = new AudioTranscriber(config.TRANSCRIPTION_API_BASE_URL, config.TRANSCRIPTION_API_KEY, config.TRANSCRIPTION_MODEL);
@@ -189,7 +201,7 @@ export class TelegramGateway {
       try {
         const updates = await this.api<TelegramUpdate[]>("getUpdates", {
           ...(offset === undefined ? {} : { offset }), timeout: 25,
-          allowed_updates: ["message", "callback_query"]
+          allowed_updates: ["message", "callback_query", "stopped_message_generation"]
         }, signal);
         for (const update of updates) {
           offset = update.update_id + 1;
@@ -257,6 +269,21 @@ export class TelegramGateway {
     }
     if (!firstId) throw new Error("Cannot send an empty Telegram message");
     return firstId;
+  }
+
+  private async sendDraft(
+    topicId: string,
+    draftId: number,
+    text: string
+  ): Promise<void> {
+    await this.api("sendMessageDraft", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      message_thread_id: Number(topicId),
+      draft_id: draftId,
+      text,
+      can_stop: true,
+      keep_on_stop: true
+    });
   }
 
   private async sendWithKeyboard(
@@ -427,6 +454,16 @@ export class TelegramGateway {
   }
 
   async handleUpdate(update: TelegramUpdate): Promise<void> {
+    if (update.stopped_message_generation) {
+      const stopped = update.stopped_message_generation;
+      if (String(stopped.chat.id) !== config.TELEGRAM_OWNER_USER_ID) return;
+      const target = this.draftTargets.get(stopped.draft_id);
+      if (target && (!stopped.message_thread_id || String(stopped.message_thread_id) === target.topicId)) {
+        this.draftTargets.delete(stopped.draft_id);
+        await this.onDraftStopped?.(target.instanceId);
+      }
+      return;
+    }
     if (update.callback_query) {
       await this.handleCallbackQuery(update.callback_query);
       return;
@@ -508,8 +545,32 @@ export class TelegramGateway {
       }
       const previous = this.promptQueues.get(topicId) ?? Promise.resolve();
       const operation = previous.catch(() => undefined).then(async () => {
-        const response = await this.onMessage(instance.id, input);
-        if (response) await this.postMessage(topicId, response);
+        const draftId = this.nextDraftId++;
+        this.draftTargets.set(draftId, { topicId, instanceId: instance.id });
+        await this.sendDraft(topicId, draftId, "");
+        let draftTimer: ReturnType<typeof setTimeout> | undefined;
+        let lastDraftText = "";
+        const updateDraft = async (text: string) => {
+          const nextText = text.trim() || "";
+          if (nextText === lastDraftText) return;
+          lastDraftText = nextText;
+          if (draftTimer) clearTimeout(draftTimer);
+          draftTimer = setTimeout(() => {
+            void this.sendDraft(topicId, draftId, nextText.slice(0, MAX_MESSAGE_LENGTH)).catch(error => {
+              logger.warn({ err: error, topicId, draftId }, "Telegram draft update failed");
+            });
+          }, 300);
+        };
+        try {
+          const response = await this.onMessage(instance.id, input, { onText: updateDraft });
+          if (draftTimer) clearTimeout(draftTimer);
+          if (response) await this.postMessage(topicId, response);
+        } catch (error) {
+          if (error instanceof Error && error.name === "DraftGenerationStoppedError") return;
+          throw error;
+        } finally {
+          this.draftTargets.delete(draftId);
+        }
       });
       this.promptQueues.set(topicId, operation);
       try { await operation; }

@@ -27,8 +27,8 @@ try {
 const registry = new AgentRegistry();
 const runtime = new DockerRuntime();
 let manager!: AgentManager;
-const telegram = new TelegramGateway(registry, catalog, async (instanceId, text) => {
-  return await manager.sendMessage(instanceId, text);
+const telegram = new TelegramGateway(registry, catalog, async (instanceId, text, draft) => {
+  return await manager.sendMessage(instanceId, text, draft);
 }, (identityId, displayName) => manager.create(identityId, displayName),
 {
   getPendingByThread: (channelId, threadTs) => manager.getPendingQuestion(channelId, threadTs),
@@ -42,7 +42,7 @@ const telegram = new TelegramGateway(registry, catalog, async (instanceId, text)
   authorizeProviderOAuth: (instanceId, providerId) => manager.authorizeProviderOAuth(instanceId, providerId),
   completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code),
   restartAgent: instanceId => manager.restart(instanceId)
-});
+}, instanceId => manager.stopDraft(instanceId));
 manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, telegram, environmentSecrets);
 
 const server = buildHttpServer(catalog, manager, registry, environmentSecrets);

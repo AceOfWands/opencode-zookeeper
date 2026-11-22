@@ -144,6 +144,9 @@ export class OpenCodeClient {
       parts: [{ type: "text", text }]
     });
   }
+  abortSession(sessionId: string): Promise<void> {
+    return this.request("POST", `/session/${encodeURIComponent(sessionId)}/abort`);
+  }
   messages(sessionId: string, limit = 20): Promise<OpenCodeMessage[]> {
     return this.request("GET", `/session/${encodeURIComponent(sessionId)}/message?limit=${limit}`);
   }

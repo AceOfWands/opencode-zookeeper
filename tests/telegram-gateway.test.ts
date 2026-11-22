@@ -388,8 +388,9 @@ describe("Telegram private topics", () => {
     await gateway.handleUpdate(message(7, "intruder", { from: { id: 456, is_bot: false } }));
     await gateway.handleUpdate(message(7, "group", { chat: { id: 123, type: "supergroup" } }));
     await gateway.handleUpdate(message(99, "unknown"));
-    expect(onMessage.mock.calls).toEqual([["agent-7", "hello"], ["agent-8", "second"]]);
-    expect(sent()).toEqual([
+    expect(onMessage.mock.calls.map(([instanceId, text]) => [instanceId, text]))
+      .toEqual([["agent-7", "hello"], ["agent-8", "second"]]);
+    expect(sent().filter(payload => !("draft_id" in payload))).toEqual([
       { chat_id: "123", message_thread_id: 7, text: "response: hello", parse_mode: "HTML" },
       { chat_id: "123", message_thread_id: 8, text: "response: second", parse_mode: "HTML" }
     ]);
@@ -544,7 +545,7 @@ describe("Telegram private topics", () => {
       return new Response(JSON.stringify({ ok: true, result: { message_id: 100 } }));
     });
     await gateway.handleUpdate(message(7, "", { voice: { file_id: "voice-id", mime_type: "audio/ogg", file_size: 4 } }));
-    expect(onMessage).toHaveBeenCalledWith("agent-7", "spoken words");
+    expect(onMessage.mock.calls[0]?.slice(0, 2)).toEqual(["agent-7", "spoken words"]);
   });
 
   it("persists polling offsets per bot and keeps polling while a prompt is running", async () => {
@@ -571,7 +572,7 @@ describe("Telegram private topics", () => {
     expect(pollPayloads[0]).not.toHaveProperty("offset");
     expect(pollPayloads[1].offset).toBe(2);
     expect(offsets.get("999")).toBe(2);
-    expect(onMessage).toHaveBeenCalledWith("agent-7", "long");
+    expect(onMessage.mock.calls[0]?.slice(0, 2)).toEqual(["agent-7", "long"]);
     finish("done");
     await gateway.stop();
 

@@ -18,10 +18,24 @@ import {
   type OpenCodeProvider
 } from "../opencode/client.js";
 
+export class DraftGenerationStoppedError extends Error {
+  constructor() {
+    super("Draft generation stopped");
+    this.name = "DraftGenerationStoppedError";
+  }
+}
+
 export class AgentInteractionService {
   private readonly questions = new AgentQuestionRegistry();
   private readonly permissions = new AgentPermissionRegistry();
   private readonly eventWatchers = new Map<string, AbortController>();
+  private readonly draftListeners = new Map<string, {
+    sessionId: string;
+    onText: (text: string) => void | Promise<void>;
+    resolve: (text: string) => void;
+    reject: (error: Error) => void;
+    text: string;
+  }>();
 
   constructor(
     private readonly registry: AgentRegistry,
@@ -65,6 +79,7 @@ export class AgentInteractionService {
           if (signal.aborted) return;
           if (event.type === "question.asked") await this.handleQuestionEvent(id, sessionId, event.properties);
           if (event.type === "permission.asked") await this.handlePermissionEvent(id, sessionId, event.properties);
+          await this.handleDraftEvent(id, sessionId, client, event);
         }
         if (!signal.aborted) logger.warn({ instanceId: id }, "OpenCode event stream ended; reconnecting");
       } catch (error) {
@@ -72,6 +87,50 @@ export class AgentInteractionService {
         logger.warn({ err: error, instanceId: id }, "OpenCode event stream failed; reconnecting");
       }
       await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+
+  private async handleDraftEvent(
+    id: string,
+    sessionId: string,
+    client: OpenCodeClient,
+    event: { type: string; properties: Record<string, unknown> }
+  ): Promise<void> {
+    const listener = this.draftListeners.get(id);
+    if (!listener || listener.sessionId !== sessionId) return;
+    const eventSessionId = event.properties.sessionID
+      ?? (typeof event.properties.part === "object" && event.properties.part !== null
+        ? (event.properties.part as Record<string, unknown>).sessionID
+        : undefined);
+    if (typeof eventSessionId === "string" && eventSessionId !== sessionId) return;
+
+    if (event.type === "message.part.updated" || event.type === "message.part.delta") {
+      const part = event.properties.part;
+      if (typeof part === "object" && part !== null) {
+        const record = part as Record<string, unknown>;
+        if (record.type === "text") {
+          const text = typeof record.text === "string" ? record.text
+            : typeof event.properties.delta === "string" ? event.properties.delta : undefined;
+          if (text) {
+            listener.text = typeof record.text === "string" ? text : listener.text + text;
+            await listener.onText(listener.text);
+          }
+        }
+      }
+    }
+
+    if (event.type === "session.idle") {
+      let finalText = listener.text;
+      try {
+        const messages = await client.messages(sessionId, 20);
+        const assistantText = [...messages].reverse()
+          .find(message => message.info?.role === "assistant" && OpenCodeClient.extractText(message));
+        if (assistantText) finalText = OpenCodeClient.extractText(assistantText);
+      } catch (error) {
+        logger.warn({ err: error, instanceId: id, sessionId }, "Could not fetch final OpenCode message text");
+      }
+      this.draftListeners.delete(id);
+      listener.resolve(finalText);
     }
   }
 
@@ -258,7 +317,11 @@ export class AgentInteractionService {
     });
   }
 
-  async sendMessage(id: string, text: string): Promise<string> {
+  async sendMessage(
+    id: string,
+    text: string,
+    draft?: { onText: (text: string) => void | Promise<void> }
+  ): Promise<string> {
     this.activity.begin(id);
     try {
       const idleStop = this.activity.getIdleStop(id);
@@ -274,22 +337,55 @@ export class AgentInteractionService {
       }
       const statePath = this.stateFile(id);
       const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
-      if (!state.sessionId) throw new Error("OpenCode session state is missing");
+      const sessionId = state.sessionId;
+      if (!sessionId) throw new Error("OpenCode session state is missing");
       const saveInteractionTime = async () => {
         await updateInstanceState<InstanceState>(
           statePath,
           current => { current.lastInteractionAt = Date.now(); },
-          { identityFingerprint: "", sessionId: state.sessionId }
+          { identityFingerprint: "", sessionId }
         );
       };
       await saveInteractionTime();
       const client = new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id));
-      const message = await client.prompt(state.sessionId, text);
+      if (draft) {
+        const completion = new Promise<string>((resolve, reject) => {
+          this.draftListeners.set(id, {
+            sessionId,
+            onText: draft.onText,
+            resolve,
+            reject,
+            text: ""
+          });
+        });
+        try {
+          await client.promptAsync(sessionId, text);
+          const response = await completion;
+          await saveInteractionTime();
+          return response || "I completed the request but returned no text.";
+        } catch (error) {
+          this.draftListeners.delete(id);
+          throw error;
+        }
+      }
+      const message = await client.prompt(sessionId, text);
       await saveInteractionTime();
       return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
     } finally {
       this.activity.end(id);
     }
+  }
+
+  async stopDraft(id: string): Promise<void> {
+    const listener = this.draftListeners.get(id);
+    if (!listener) return;
+    const instance = this.registry.get(id);
+    if (instance?.opencodeUrl) {
+      const client = new OpenCodeClient(instance.opencodeUrl, this.registry.getOpenCodePassword(id));
+      await client.abortSession(listener.sessionId);
+    }
+    listener.reject(new DraftGenerationStoppedError());
+    this.draftListeners.delete(id);
   }
 
   getPendingQuestion(channelId: string, threadTs: string): PendingAgentQuestion | undefined {
