@@ -67,7 +67,7 @@ interface InteractionCallbacks {
   listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
   listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
   setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
-  listSessions: (instanceId: string, limit?: number, cursor?: string) => Promise<{
+  listSessions: (instanceId: string, limit?: number, cursor?: string, search?: string) => Promise<{
     data?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
     items?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
     sessions?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
@@ -118,6 +118,7 @@ export class TelegramGateway {
     instanceId: string;
     sessions: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
     nextCursor?: string;
+    search?: string;
   }>({ max: 100, ttl: 5 * 60 * 1000 });
   private readonly modelCacheTtlMs = 5 * 60 * 1000;
   private readonly modelCache = new LRUCache<string, CachedModelList>({
@@ -191,6 +192,7 @@ export class TelegramGateway {
         { command: "model", description: "Show the current model in an agent topic" },
         { command: "new_session", description: "Create a new OpenCode session for this agent" },
         { command: "list_sessions", description: "List sessions for this agent" },
+        { command: "search_session", description: "Search sessions by title" },
         { command: "agent_oauth", description: "Manage provider OAuth" },
         { command: "reboot", description: "Reboot this agent" }
       ]
@@ -760,6 +762,30 @@ export class TelegramGateway {
         logger.error({ err: error, topicId, instanceId: instance.id }, "Get current model failed");
         await this.send(topicId, "Could not get the current model. Check the orchestrator logs.");
       }
+    } else if (command === "/search-session" || command === "/search_session") {
+      const instance = topicId && this.registry.getByTopic(topicId);
+      if (!instance) {
+        await this.send(topicId, "Use this command in an agent topic.");
+        return;
+      }
+      const search = args.join(" ").trim();
+      if (!search) {
+        await this.send(topicId, "Usage: /search-session QUERY");
+        return;
+      }
+      if (search.length > 100) {
+        await this.send(topicId, "Search text is limited to 100 characters.");
+        return;
+      }
+      try {
+        const response = await this.callbacks.listSessions(instance.id, 100, undefined, search);
+        const sessions = response.data ?? response.items ?? response.sessions ?? [];
+        this.sessionCache.set(topicId, { instanceId: instance.id, sessions, nextCursor: response.cursor?.next, search });
+        await this.sendSessionPage(topicId, 0);
+      } catch (error) {
+        logger.error({ err: error, topicId, instanceId: instance.id, search }, "Search OpenCode sessions failed");
+        await this.send(topicId, "Could not search sessions. Check the orchestrator logs.");
+      }
     } else if (command === "/list-sessions" || command === "/list_sessions") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {
@@ -929,10 +955,15 @@ export class TelegramGateway {
     const start = page * this.sessionPageSize;
     const visible = cached.sessions.slice(start, start + this.sessionPageSize);
     if (visible.length === 0) {
-      await this.send(topicId, "No sessions are available.");
+      await this.send(topicId, cached.search
+        ? `No sessions match "${cached.search}".`
+        : "No sessions are available.");
       return;
     }
-    const text = `Sessions (newest first, page ${page + 1}):\n${visible.map((session, index) =>
+    const heading = cached.search
+      ? `Sessions matching "${cached.search}" (newest first, page ${page + 1})`
+      : `Sessions (newest first, page ${page + 1})`;
+    const text = `${heading}:\n${visible.map((session, index) =>
       `${start + index + 1}. ${session.title?.trim() || "Untitled"}\n   ${session.id} — ${this.formatSessionTime(session)}`).join("\n")}`;
     const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
     if (start + visible.length < cached.sessions.length) {

@@ -290,6 +290,42 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("searches sessions by title and displays matching results", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.listSessions.mockResolvedValue({
+      data: [{ id: "session-auth", title: "Research auth", time: { created: 1700000001 } }]
+    });
+
+    await gateway.handleUpdate(message(7, "/search-session auth") as never);
+
+    expect(callbacks.listSessions).toHaveBeenCalledWith("agent-7", 100, undefined, "auth");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining('Sessions matching "auth" (newest first, page 1)')
+    }));
+
+    callbacks.listSessions.mockResolvedValue({ data: [] });
+    await gateway.handleUpdate(message(7, "/search-session missing") as never);
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: 'No sessions match "missing".'
+    }));
+  });
+
+  it("rejects search-session outside agent topics and with no query", async () => {
+    const { gateway, callbacks, sent } = setup();
+
+    await gateway.handleUpdate(message(99, "/search-session auth") as never);
+    await gateway.handleUpdate(message(7, "/search-session") as never);
+
+    expect(callbacks.listSessions).not.toHaveBeenCalled();
+    expect(sent().map(payload => payload.text)).toContain("Use this command in an agent topic.");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: "Usage: /search-session QUERY"
+    }));
+  });
+
   it("lists sessions newest first with pagination", async () => {
     const { gateway, callbacks, sent } = setup();
     callbacks.listSessions.mockResolvedValue({

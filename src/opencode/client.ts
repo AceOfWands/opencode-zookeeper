@@ -137,9 +137,10 @@ export class OpenCodeClient {
   session(sessionId: string): Promise<OpenCodeSessionResponse> {
     return this.request("GET", `/api/session/${encodeURIComponent(sessionId)}`);
   }
-  sessions(limit = 100, cursor?: string): Promise<OpenCodeSessionsResponse> {
+  sessions(limit = 100, cursor?: string, search?: string): Promise<OpenCodeSessionsResponse> {
     const params = new URLSearchParams({ limit: String(limit), order: "desc" });
     if (cursor) params.set("cursor", cursor);
+    if (search?.trim()) params.set("search", search.trim());
     return this.request("GET", `/api/session?${params.toString()}`);
   }
   renameSession(sessionId: string, title: string): Promise<void> {

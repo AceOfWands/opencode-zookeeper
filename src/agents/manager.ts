@@ -74,8 +74,8 @@ export class AgentManager {
     await this.interactions.setModel(instanceId, providerId, modelId);
   }
 
-  async listSessions(instanceId: string, limit = 100, cursor?: string) {
-    return await this.interactions.listSessions(instanceId, limit, cursor);
+  async listSessions(instanceId: string, limit = 100, cursor?: string, search?: string) {
+    return await this.interactions.listSessions(instanceId, limit, cursor, search);
   }
 
   async createNewSession(instanceId: string, oldSessionTitle?: string): Promise<{ id: string; title?: string }> {

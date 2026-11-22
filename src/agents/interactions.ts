@@ -353,10 +353,14 @@ export class AgentInteractionService {
     });
   }
 
-  async listSessions(instanceId: string, limit = 100, cursor?: string): Promise<OpenCodeSessionsResponse> {
+  async listSessions(instanceId: string, limit = 100, cursor?: string, search?: string): Promise<OpenCodeSessionsResponse> {
     return await this.withOpenCodeClient(instanceId, async client => {
-      const response = await client.sessions(limit, cursor);
-      const sessions = response.data ?? response.items ?? response.sessions ?? [];
+      const response = await client.sessions(limit, cursor, search);
+      let sessions = response.data ?? response.items ?? response.sessions ?? [];
+      if (search?.trim()) {
+        const needle = search.trim().toLowerCase();
+        sessions = sessions.filter(session => (session.title ?? "").toLowerCase().includes(needle));
+      }
       sessions.sort((left, right) => {
         const leftTime = typeof left.createdAt === "number" ? left.createdAt
           : typeof left.createdAt === "string" ? Date.parse(left.createdAt)
