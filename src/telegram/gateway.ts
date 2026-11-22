@@ -65,6 +65,7 @@ interface InteractionCallbacks {
   getCurrentModel: (instanceId: string) => Promise<{ providerId: string; modelId: string; modelName?: string } | undefined>;
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
   completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
+  restartAgent: (instanceId: string) => Promise<void>;
 }
 
 const MAX_AUDIO_SIZE = 20 * 1024 * 1024;
@@ -160,7 +161,8 @@ export class TelegramGateway {
         { command: "agent_create", description: "Create an agent with explicit arguments" },
         { command: "models", description: "List or search available models in an agent topic" },
         { command: "model", description: "Show the current model in an agent topic" },
-        { command: "agent_oauth", description: "Manage provider OAuth" }
+        { command: "agent_oauth", description: "Manage provider OAuth" },
+        { command: "reboot", description: "Reboot this agent" }
       ]
     });
     await this.api("setChatMenuButton", {
@@ -657,6 +659,23 @@ export class TelegramGateway {
         await this.send(topicId, "Provider OAuth completed.");
       } else {
         await this.send(topicId, "Usage: /agent_oauth providers | authorize <provider-id> | callback <provider-id> [code]");
+      }
+    } else if (command === "/reboot") {
+      const instance = topicId && this.registry.getByTopic(topicId);
+      if (!instance) {
+        await this.send(topicId, "Use this command in an agent topic.");
+        return;
+      }
+      if (args.length !== 0) {
+        await this.send(topicId, "Usage: /reboot");
+        return;
+      }
+      try {
+        await this.callbacks.restartAgent(instance.id);
+        await this.send(topicId, `${instance.displayName} rebooted.`);
+      } catch (error) {
+        logger.error({ err: error, topicId, instanceId: instance.id }, "Agent reboot failed");
+        await this.send(topicId, "Could not reboot the agent. Check the orchestrator logs.");
       }
     } else {
       await this.send(topicId, "Unknown command.");

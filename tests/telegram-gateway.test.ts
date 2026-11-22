@@ -53,7 +53,8 @@ function setup() {
     setModel: vi.fn(),
     getCurrentModel: vi.fn(),
     authorizeProviderOAuth: vi.fn(),
-    completeProviderOAuth: vi.fn()
+    completeProviderOAuth: vi.fn(),
+    restartAgent: vi.fn(async () => {})
   };
   const gateway = new TelegramGateway(registry as never, { list: vi.fn().mockResolvedValue([]) } as never,
     onMessage, vi.fn() as never, callbacks);
@@ -154,7 +155,8 @@ describe("Telegram private topics", () => {
           expect.objectContaining({ command: "identities" }),
           expect.objectContaining({ command: "models" }),
           expect.objectContaining({ command: "model" }),
-          expect.objectContaining({ command: "agent_oauth" })
+          expect.objectContaining({ command: "agent_oauth" }),
+          expect.objectContaining({ command: "reboot" })
         ])
       })
     }));
@@ -169,6 +171,26 @@ describe("Telegram private topics", () => {
         reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) })
       })
     }));
+  });
+
+  it("reboots the agent associated with its Telegram topic", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/reboot"));
+    expect(callbacks.restartAgent).toHaveBeenCalledWith("agent-7");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      chat_id: "123",
+      message_thread_id: 7,
+      text: "Agent rebooted."
+    }));
+  });
+
+  it("only reboots an agent from its topic and accepts no arguments", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(99, "/reboot"));
+    await gateway.handleUpdate(message(7, "/reboot now"));
+    expect(callbacks.restartAgent).not.toHaveBeenCalled();
+    expect(sent().map(payload => payload.text)).toContain("Use this command in an agent topic.");
+    expect(sent().map(payload => payload.text)).toContain("Usage: /reboot");
   });
 
   it("lists available models in an agent topic", async () => {
