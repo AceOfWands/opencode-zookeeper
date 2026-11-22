@@ -80,6 +80,48 @@ afterEach(() => {
 });
 
 describe("Telegram private topics", () => {
+  it("throttles draft updates and ignores Telegram Too Many Requests retries", async () => {
+    const { gateway, fetchMock } = setup();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: false,
+      description: "Too Many Requests: retry after 0"
+    }), { status: 429 }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: true,
+      result: true
+    }), { status: 200 }));
+
+    const sendDraft = (gateway as unknown as {
+      sendDraft(topicId: string, draftId: number, text: string): Promise<void>;
+    }).sendDraft.bind(gateway);
+
+    await expect(sendDraft("7", 1, "draft")).resolves.toBeUndefined();
+  });
+
+  it("streams reasoning in the draft and sends the final text through the same draft before persisting it", async () => {
+    const { gateway, onMessage, sent } = setup();
+    onMessage.mockImplementation(async (_instanceId: string, _text: string, draft?: {
+      onText: (text: string) => Promise<void>;
+    }) => {
+      await draft?.onText("Sto ragionando");
+      await new Promise(resolve => setTimeout(resolve, 350));
+      await draft?.onText("Risposta finale");
+      await new Promise(resolve => setTimeout(resolve, 350));
+      return "Risposta finale";
+    });
+
+    await gateway.handleUpdate(message(7, "domanda"));
+
+    const draftPayloads = sent().filter(payload => "draft_id" in payload);
+    expect(draftPayloads.some(payload => payload.text === "Sto ragionando")).toBe(true);
+    expect(draftPayloads.findIndex(payload => payload.text === "Sto ragionando"))
+      .toBeLessThan(draftPayloads.findIndex(payload => payload.text === "Risposta finale"));
+
+    const finalPayload = sent().find(payload =>
+      !("draft_id" in payload) && payload.text === "Risposta finale");
+    expect(finalPayload).toBeDefined();
+  });
+
   it("posts question and permission choices as inline Telegram buttons", async () => {
     const { gateway, callbacks, fetchMock, sent } = setup();
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({

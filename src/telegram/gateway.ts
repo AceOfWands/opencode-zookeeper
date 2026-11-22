@@ -97,6 +97,8 @@ export class TelegramGateway {
   private readonly promptQueues = new Map<string, Promise<void>>();
   private nextInlineWidgetId = 1;
   private nextDraftId = 1;
+  private draftQueues = new Map<string, Promise<void>>();
+  private lastDraftSentAt = new Map<string, number>();
   private readonly draftTargets = new Map<number, { topicId: string; instanceId: string }>();
   private readonly questionWidgets = new Map<number, {
     request: OpenCodeQuestionRequest;
@@ -276,14 +278,52 @@ export class TelegramGateway {
     draftId: number,
     text: string
   ): Promise<void> {
-    await this.api("sendMessageDraft", {
-      chat_id: config.TELEGRAM_OWNER_USER_ID,
-      message_thread_id: Number(topicId),
-      draft_id: draftId,
-      text,
-      can_stop: true,
-      keep_on_stop: true
+    const queueKey = `${config.TELEGRAM_OWNER_USER_ID}:${topicId}`;
+    const previous = this.draftQueues.get(queueKey) ?? Promise.resolve();
+    const operation = previous.catch(() => undefined).then(async () => {
+      const minimumIntervalMs = 1000;
+      const elapsed = Date.now() - (this.lastDraftSentAt.get(queueKey) ?? 0);
+      if (elapsed < minimumIntervalMs) {
+        await new Promise(resolve => setTimeout(resolve, minimumIntervalMs - elapsed));
+      }
+
+      const payload = {
+        chat_id: config.TELEGRAM_OWNER_USER_ID,
+        message_thread_id: Number(topicId),
+        draft_id: draftId,
+        text,
+        can_stop: true,
+        keep_on_stop: true
+      };
+      try {
+        await this.api("sendMessageDraft", payload);
+        this.lastDraftSentAt.set(queueKey, Date.now());
+      } catch (error) {
+        const retryAfterMatch = error instanceof Error
+          ? /retry after (\d+)/i.exec(error.message)
+          : null;
+        if (retryAfterMatch) {
+          const retryAfterMs = (Number(retryAfterMatch[1]) + 1) * 1000;
+          await new Promise(resolve => setTimeout(resolve, retryAfterMs));
+          try {
+            await this.api("sendMessageDraft", payload);
+            this.lastDraftSentAt.set(queueKey, Date.now());
+          } catch (retryError) {
+            if (retryError instanceof Error
+              && /Too Many Requests: retry after \d+/i.test(retryError.message)) return;
+            throw retryError;
+          }
+          return;
+        }
+        throw error;
+      }
     });
+    this.draftQueues.set(queueKey, operation);
+    try {
+      await operation;
+    } finally {
+      if (this.draftQueues.get(queueKey) === operation) this.draftQueues.delete(queueKey);
+    }
   }
 
   private async sendWithKeyboard(
@@ -550,13 +590,24 @@ export class TelegramGateway {
         await this.sendDraft(topicId, draftId, "");
         let draftTimer: ReturnType<typeof setTimeout> | undefined;
         let lastDraftText = "";
+        let latestDraftText = "";
+        let hasSentDraftUpdate = false;
         const updateDraft = async (text: string) => {
           const nextText = text.trim() || "";
           if (nextText === lastDraftText) return;
           lastDraftText = nextText;
-          if (draftTimer) clearTimeout(draftTimer);
+          latestDraftText = nextText.slice(0, MAX_MESSAGE_LENGTH);
+          if (!hasSentDraftUpdate) {
+            hasSentDraftUpdate = true;
+            await this.sendDraft(topicId, draftId, latestDraftText).catch(error => {
+              logger.warn({ err: error, topicId, draftId }, "Telegram draft update failed");
+            });
+            return;
+          }
+          if (draftTimer) return;
           draftTimer = setTimeout(() => {
-            void this.sendDraft(topicId, draftId, nextText.slice(0, MAX_MESSAGE_LENGTH)).catch(error => {
+            draftTimer = undefined;
+            void this.sendDraft(topicId, draftId, latestDraftText).catch(error => {
               logger.warn({ err: error, topicId, draftId }, "Telegram draft update failed");
             });
           }, 300);
@@ -564,7 +615,10 @@ export class TelegramGateway {
         try {
           const response = await this.onMessage(instance.id, input, { onText: updateDraft });
           if (draftTimer) clearTimeout(draftTimer);
-          if (response) await this.postMessage(topicId, response);
+          if (response) {
+            await this.sendDraft(topicId, draftId, response.slice(0, MAX_MESSAGE_LENGTH));
+            await this.postMessage(topicId, response);
+          }
         } catch (error) {
           if (error instanceof Error && error.name === "DraftGenerationStoppedError") return;
           throw error;

@@ -35,6 +35,12 @@ export class AgentInteractionService {
     resolve: (text: string) => void;
     reject: (error: Error) => void;
     text: string;
+    textParts: Map<string, string>;
+    reasoningParts: Map<string, string>;
+    activeReasoningPartId: string | undefined;
+    partTypes: Map<string, "text" | "reasoning">;
+    pendingDeltas: Map<string, string>;
+    assistantMessageIds: Set<string>;
   }>();
 
   constructor(
@@ -105,16 +111,83 @@ export class AgentInteractionService {
     if (typeof eventSessionId === "string" && eventSessionId !== sessionId) return;
 
     if (event.type === "message.part.updated" || event.type === "message.part.delta") {
-      const part = event.properties.part;
-      if (typeof part === "object" && part !== null) {
+      if (event.type === "message.part.updated") {
+        const part = event.properties.part;
+        if (typeof part !== "object" || part === null) return;
         const record = part as Record<string, unknown>;
-        if (record.type === "text") {
-          const text = typeof record.text === "string" ? record.text
-            : typeof event.properties.delta === "string" ? event.properties.delta : undefined;
-          if (text) {
-            listener.text = typeof record.text === "string" ? text : listener.text + text;
-            await listener.onText(listener.text);
-          }
+
+        if (record.type === "step-start" && typeof record.messageID === "string") {
+          listener.assistantMessageIds.add(record.messageID);
+          return;
+        }
+
+        const partId = typeof record.id === "string" ? record.id : undefined;
+        if (!partId) return;
+        if (record.type !== "text" && record.type !== "reasoning" && record.type !== "thinking") return;
+        if (record.type === "text"
+          && (!listener.assistantMessageIds.size
+            || (typeof record.messageID === "string"
+              && !listener.assistantMessageIds.has(record.messageID)))) return;
+
+        const partType = record.type === "text" ? "text" : "reasoning";
+        if (typeof record.messageID === "string") {
+          if (partType === "reasoning") listener.assistantMessageIds.add(record.messageID);
+        }
+        listener.partTypes.set(partId, partType);
+
+        const parts = partType === "text" ? listener.textParts : listener.reasoningParts;
+        const pending = listener.pendingDeltas.get(partId);
+        if (typeof record.text === "string" && record.text.length > 0) {
+          parts.set(partId, record.text);
+          listener.pendingDeltas.delete(partId);
+        } else if (pending) {
+          parts.set(partId, (parts.get(partId) ?? "") + pending);
+          listener.pendingDeltas.delete(partId);
+        }
+        if (partType === "reasoning") listener.activeReasoningPartId = partId;
+        if (partType === "text") listener.activeReasoningPartId = undefined;
+        listener.text = [...listener.textParts.values()].join("\n").trim();
+        await listener.onText(listener.text
+          || (listener.activeReasoningPartId
+            ? listener.reasoningParts.get(listener.activeReasoningPartId) ?? ""
+            : ""));
+        return;
+      }
+
+      if (event.properties.field !== "text") return;
+      if (typeof event.properties.delta !== "string") return;
+      const messageId = typeof event.properties.messageID === "string"
+        ? event.properties.messageID
+        : undefined;
+      if (!messageId) return;
+      const partId = typeof event.properties.partID === "string"
+        ? event.properties.partID
+        : undefined;
+      if (!partId) return;
+
+      const partType = listener.partTypes.get(partId);
+      if (!partType) {
+        listener.pendingDeltas.set(partId, (listener.pendingDeltas.get(partId) ?? "") + event.properties.delta);
+        return;
+      }
+
+      const parts = partType === "text" ? listener.textParts : listener.reasoningParts;
+      if (partType === "reasoning") listener.activeReasoningPartId = partId;
+      if (partType === "text") listener.activeReasoningPartId = undefined;
+      parts.set(partId, (parts.get(partId) ?? "") + event.properties.delta);
+      listener.text = [...listener.textParts.values()].join("\n").trim();
+      await listener.onText(listener.text
+        || (listener.activeReasoningPartId
+          ? listener.reasoningParts.get(listener.activeReasoningPartId) ?? ""
+          : ""));
+    }
+
+    if (event.type === "message.updated") {
+      const message = event.properties.info;
+      if (typeof message === "object" && message !== null) {
+        const record = message as Record<string, unknown>;
+        if (record.role === "assistant" && typeof record.id === "string") {
+          listener.assistantMessageIds.add(record.id);
         }
       }
     }
@@ -355,7 +428,13 @@ export class AgentInteractionService {
             onText: draft.onText,
             resolve,
             reject,
-            text: ""
+            text: "",
+            textParts: new Map(),
+            reasoningParts: new Map(),
+            activeReasoningPartId: undefined,
+            partTypes: new Map(),
+            pendingDeltas: new Map(),
+            assistantMessageIds: new Set()
           });
         });
         try {
