@@ -293,6 +293,26 @@ export class TelegramGateway {
     return message.message_id;
   }
 
+  private async sendEphemeralCallbackReply(
+    callbackId: string,
+    text: string,
+    replaceOriginal: boolean = true
+  ): Promise<boolean> {
+    try {
+      await this.api("sendMessage", {
+        ephemeral_message_parameters: {
+          callback_query_id: callbackId,
+          replace_callback_query_message: replaceOriginal
+        },
+        text
+      });
+      return true;
+    } catch (error) {
+      logger.warn({ err: error, callbackId }, "Telegram ephemeral callback reply failed");
+      return false;
+    }
+  }
+
   async postMessage(topicId: string, text: string): Promise<void> {
     await this.send(topicId, text);
   }
@@ -886,7 +906,10 @@ export class TelegramGateway {
           : reply === "always"
             ? "Permission granted for the persistent scope."
             : "Permission granted for this request.";
-        await this.send(topicId, confirmation, messageId);
+        const sentEphemeral = await this.sendEphemeralCallbackReply(callback.id, confirmation);
+        if (!sentEphemeral) {
+          await this.send(topicId, confirmation, messageId);
+        }
       } catch (error) {
         logger.error({ err: error, topicId, permissionId: pending.permissionId }, "Telegram inline permission reply failed");
         await this.send(topicId, "I could not submit that permission decision. The request remains pending.");

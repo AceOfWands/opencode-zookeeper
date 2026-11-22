@@ -81,7 +81,7 @@ afterEach(() => {
 
 describe("Telegram private topics", () => {
   it("posts question and permission choices as inline Telegram buttons", async () => {
-    const { gateway, callbacks, fetchMock } = setup();
+    const { gateway, callbacks, fetchMock, sent } = setup();
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({
       ok: true, result: { message_id: 501 }
     })));
@@ -124,6 +124,13 @@ describe("Telegram private topics", () => {
     expect(callbacks.submitPermissionReply).toHaveBeenCalledWith(
       expect.objectContaining({ permissionId: "permission-1" }), "123", "always"
     );
+    expect(sent()).toContainEqual(expect.objectContaining({
+      ephemeral_message_parameters: {
+        callback_query_id: "p-choice",
+        replace_callback_query_message: true
+      },
+      text: "Permission granted for the persistent scope."
+    }));
   });
 
   it("shows slash commands and an inline main menu", async () => {
