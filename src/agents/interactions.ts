@@ -16,7 +16,8 @@ import {
   type OpenCodePermissionReply,
   type OpenCodeOAuthAuthorization,
   type OpenCodeProvider,
-  type OpenCodeSession
+  type OpenCodeSession,
+  type OpenCodeSessionsResponse
 } from "../opencode/client.js";
 
 export class DraftGenerationStoppedError extends Error {
@@ -349,6 +350,23 @@ export class AgentInteractionService {
       const state = JSON.parse(await fs.readFile(this.stateFile(instanceId), "utf8")) as InstanceState;
       if (!state.sessionId) throw new Error("OpenCode session state is missing");
       await client.switchSessionModel(state.sessionId, providerId, modelId);
+    });
+  }
+
+  async listSessions(instanceId: string, limit = 100, cursor?: string): Promise<OpenCodeSessionsResponse> {
+    return await this.withOpenCodeClient(instanceId, async client => {
+      const response = await client.sessions(limit, cursor);
+      const sessions = response.data ?? response.items ?? response.sessions ?? [];
+      sessions.sort((left, right) => {
+        const leftTime = typeof left.createdAt === "number" ? left.createdAt
+          : typeof left.createdAt === "string" ? Date.parse(left.createdAt)
+          : left.time?.created ?? 0;
+        const rightTime = typeof right.createdAt === "number" ? right.createdAt
+          : typeof right.createdAt === "string" ? Date.parse(right.createdAt)
+          : right.time?.created ?? 0;
+        return rightTime - leftTime;
+      });
+      return { ...response, data: sessions };
     });
   }
 

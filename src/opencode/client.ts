@@ -1,6 +1,8 @@
 export interface OpenCodeSession {
   id: string;
   title?: string;
+  createdAt?: string | number;
+  time?: { created?: number; updated?: number };
   model?: {
     id: string;
     providerID: string;
@@ -8,6 +10,12 @@ export interface OpenCodeSession {
   };
 }
 export interface OpenCodeSessionResponse { data: OpenCodeSession }
+export interface OpenCodeSessionsResponse {
+  data?: OpenCodeSession[];
+  items?: OpenCodeSession[];
+  sessions?: OpenCodeSession[];
+  cursor?: { next?: string; previous?: string };
+}
 export interface OpenCodeMessage { info?: { id?: string; role?: string }; parts?: Array<{ type?: string; text?: string }> }
 export interface OpenCodeModel { id?: string; name?: string }
 export interface OpenCodeProvider { id: string; name: string; models?: Record<string, OpenCodeModel> }
@@ -128,6 +136,11 @@ export class OpenCodeClient {
   }
   session(sessionId: string): Promise<OpenCodeSessionResponse> {
     return this.request("GET", `/api/session/${encodeURIComponent(sessionId)}`);
+  }
+  sessions(limit = 100, cursor?: string): Promise<OpenCodeSessionsResponse> {
+    const params = new URLSearchParams({ limit: String(limit), order: "desc" });
+    if (cursor) params.set("cursor", cursor);
+    return this.request("GET", `/api/session?${params.toString()}`);
   }
   renameSession(sessionId: string, title: string): Promise<void> {
     return this.request("PATCH", `/api/session/${encodeURIComponent(sessionId)}`, { title });

@@ -55,6 +55,23 @@ it("uses the provider and OAuth endpoints with the selected auth method", async 
   }
 });
 
+it("lists sessions ordered descending by creation", async () => {
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+    data: [{ id: "session-1", title: "One", time: { created: 1700000000 } }]
+  }), { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    const result = await client.sessions(100);
+
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/session?limit=100&order=desc");
+    expect(result.data?.[0]?.id).toBe("session-1");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("reads the current model from session details", async () => {
   const fetchMock = vi.fn(async () => new Response(JSON.stringify({
     data: {

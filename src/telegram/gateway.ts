@@ -67,6 +67,12 @@ interface InteractionCallbacks {
   listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
   listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
   setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
+  listSessions: (instanceId: string, limit?: number, cursor?: string) => Promise<{
+    data?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
+    items?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
+    sessions?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
+    cursor?: { next?: string; previous?: string };
+  }>;
   createNewSession: (instanceId: string, oldSessionTitle?: string) => Promise<{ id: string; title?: string }>;
   getCurrentModel: (instanceId: string) => Promise<{ providerId: string; modelId: string; modelName?: string } | undefined>;
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
@@ -107,6 +113,12 @@ export class TelegramGateway {
   }>();
   private readonly permissionWidgets = new Map<number, OpenCodePermissionRequest>();
   private readonly modelPageSize = 10;
+  private readonly sessionPageSize = 10;
+  private readonly sessionCache = new LRUCache<string, {
+    instanceId: string;
+    sessions: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
+    nextCursor?: string;
+  }>({ max: 100, ttl: 5 * 60 * 1000 });
   private readonly modelCacheTtlMs = 5 * 60 * 1000;
   private readonly modelCache = new LRUCache<string, CachedModelList>({
     max: 100,
@@ -178,6 +190,7 @@ export class TelegramGateway {
         { command: "models", description: "List or search available models in an agent topic" },
         { command: "model", description: "Show the current model in an agent topic" },
         { command: "new_session", description: "Create a new OpenCode session for this agent" },
+        { command: "list_sessions", description: "List sessions for this agent" },
         { command: "agent_oauth", description: "Manage provider OAuth" },
         { command: "reboot", description: "Reboot this agent" }
       ]
@@ -747,6 +760,25 @@ export class TelegramGateway {
         logger.error({ err: error, topicId, instanceId: instance.id }, "Get current model failed");
         await this.send(topicId, "Could not get the current model. Check the orchestrator logs.");
       }
+    } else if (command === "/list-sessions" || command === "/list_sessions") {
+      const instance = topicId && this.registry.getByTopic(topicId);
+      if (!instance) {
+        await this.send(topicId, "Use this command in an agent topic.");
+        return;
+      }
+      if (args.length !== 0) {
+        await this.send(topicId, "Usage: /list-sessions");
+        return;
+      }
+      try {
+        const response = await this.callbacks.listSessions(instance.id, 100);
+        const sessions = response.data ?? response.items ?? response.sessions ?? [];
+        this.sessionCache.set(topicId, { instanceId: instance.id, sessions, nextCursor: response.cursor?.next });
+        await this.sendSessionPage(topicId, 0);
+      } catch (error) {
+        logger.error({ err: error, topicId, instanceId: instance.id }, "List OpenCode sessions failed");
+        await this.send(topicId, "Could not list sessions. Check the orchestrator logs.");
+      }
     } else if (command === "/new-session" || command === "/new_session") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {
@@ -876,6 +908,51 @@ export class TelegramGateway {
         }])
       }
     });
+  }
+
+  private formatSessionTime(session: { createdAt?: string | number; time?: { created?: number } }): string {
+    const timestamp = typeof session.createdAt === "number" ? session.createdAt
+      : typeof session.createdAt === "string" ? Date.parse(session.createdAt)
+      : session.time?.created;
+    if (!timestamp || !Number.isFinite(timestamp)) return "date unavailable";
+    const milliseconds = timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
+    return new Date(milliseconds).toISOString().replace("T", " ").replace(".000Z", " UTC");
+  }
+
+  private async sendSessionPage(topicId: string, page: number): Promise<void> {
+    const instance = this.registry.getByTopic(topicId);
+    const cached = this.sessionCache.get(topicId);
+    if (!instance || !cached || cached.instanceId !== instance.id) {
+      await this.send(topicId, "The session list expired. Run /list-sessions again.");
+      return;
+    }
+    const start = page * this.sessionPageSize;
+    const visible = cached.sessions.slice(start, start + this.sessionPageSize);
+    if (visible.length === 0) {
+      await this.send(topicId, "No sessions are available.");
+      return;
+    }
+    const text = `Sessions (newest first, page ${page + 1}):\n${visible.map((session, index) =>
+      `${start + index + 1}. ${session.title?.trim() || "Untitled"}\n   ${session.id} — ${this.formatSessionTime(session)}`).join("\n")}`;
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+    if (start + visible.length < cached.sessions.length) {
+      keyboard.push([{ text: "Load next page", callback_data: `alist_sessions:${page + 1}` }]);
+    }
+    if (page > 0) {
+      keyboard.push([{ text: "Previous page", callback_data: `alist_sessions:${page - 1}` }]);
+    }
+    if (keyboard.length) await this.sendWithKeyboard(topicId, text, keyboard);
+    else await this.send(topicId, text);
+  }
+
+  private async handleSessionPageCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+    const page = Number(callback.data?.slice("alist_sessions:".length));
+    if (!Number.isSafeInteger(page) || page < 0) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid sessions page.", show_alert: true });
+      return;
+    }
+    await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Loading sessions..." });
+    await this.sendSessionPage(topicId, page);
   }
 
   private async finishNewSessionName(topicId: string, text: string): Promise<void> {
@@ -1163,6 +1240,10 @@ export class TelegramGateway {
       }
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Skipping session name..." });
       await this.completeNewSession(wizard.instanceId, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("alist_sessions:")) {
+      await this.handleSessionPageCallback(callback, topicId);
       return;
     }
     if (topicId && data?.startsWith("ams:")) {

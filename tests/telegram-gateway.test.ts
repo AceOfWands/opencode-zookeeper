@@ -55,6 +55,7 @@ function setup() {
     authorizeProviderOAuth: vi.fn(),
     completeProviderOAuth: vi.fn(),
     createNewSession: vi.fn(async () => ({ id: "session-new", title: "Agent - agent-7" })),
+    listSessions: vi.fn(async () => ({ data: [] })),
     restartAgent: vi.fn(async () => {})
   };
   const gateway = new TelegramGateway(registry as never, { list: vi.fn().mockResolvedValue([]) } as never,
@@ -286,6 +287,41 @@ describe("Telegram private topics", () => {
     expect(sent()).toContainEqual(expect.objectContaining({
       message_thread_id: 7,
       text: expect.stringContaining("New session created and selected: session-new - Agent - agent-7")
+    }));
+  });
+
+  it("lists sessions newest first with pagination", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.listSessions.mockResolvedValue({
+      data: Array.from({ length: 12 }, (_, index) => ({
+        id: `session-${12 - index}`,
+        title: `Session ${12 - index}`,
+        time: { created: 1_700_000_000 + (12 - index) }
+      }))
+    });
+
+    await gateway.handleUpdate(message(7, "/list-sessions") as never);
+
+    expect(callbacks.listSessions).toHaveBeenCalledWith("agent-7", 100);
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining("Sessions (newest first, page 1)"),
+      reply_markup: expect.objectContaining({ inline_keyboard: expect.arrayContaining([[expect.objectContaining({ text: "Load next page" })]]) })
+    }));
+
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "sessions-next",
+        from: { id: 123, is_bot: false },
+        message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "alist_sessions:1"
+      }
+    } as never);
+
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining("Sessions (newest first, page 2)")
     }));
   });
 
