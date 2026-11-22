@@ -67,6 +67,7 @@ interface InteractionCallbacks {
   listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
   listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
   setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
+  selectSession: (instanceId: string, sessionId: string) => Promise<{ id: string; title?: string }>;
   listSessions: (instanceId: string, limit?: number, cursor?: string, search?: string) => Promise<{
     data?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
     items?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
@@ -965,7 +966,10 @@ export class TelegramGateway {
       : `Sessions (newest first, page ${page + 1})`;
     const text = `${heading}:\n${visible.map((session, index) =>
       `${start + index + 1}. ${session.title?.trim() || "Untitled"}\n   ${session.id} — ${this.formatSessionTime(session)}`).join("\n")}`;
-    const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = visible.map((session, index) => [{
+      text: `Select ${session.title?.trim().slice(0, 30) || `session ${start + index + 1}`}`,
+      callback_data: `asession:${page}:${index}`
+    }]);
     if (start + visible.length < cached.sessions.length) {
       keyboard.push([{ text: "Load next page", callback_data: `alist_sessions:${page + 1}` }]);
     }
@@ -974,6 +978,35 @@ export class TelegramGateway {
     }
     if (keyboard.length) await this.sendWithKeyboard(topicId, text, keyboard);
     else await this.send(topicId, text);
+  }
+
+  private async handleSessionSelectCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+    const parts = callback.data?.split(":") ?? [];
+    const page = Number(parts[1]);
+    const index = Number(parts[2]);
+    if (!Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(index) || index < 0) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid session selection.", show_alert: true });
+      return;
+    }
+    const instance = this.registry.getByTopic(topicId);
+    const cached = this.sessionCache.get(topicId);
+    if (!instance || !cached || cached.instanceId !== instance.id) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The session list expired. Run /list-sessions or /search-session again.", show_alert: true });
+      return;
+    }
+    const session = cached.sessions[page * this.sessionPageSize + index];
+    if (!session) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The selected session is no longer available.", show_alert: true });
+      return;
+    }
+    await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Selecting session..." });
+    try {
+      const selected = await this.callbacks.selectSession(instance.id, session.id);
+      await this.send(topicId, `Session selected: ${selected.title?.trim() || "Untitled"} — ${selected.id}`);
+    } catch (error) {
+      logger.error({ err: error, topicId, instanceId: instance.id, sessionId: session.id }, "Select OpenCode session failed");
+      await this.send(topicId, "Could not select that session. Check the orchestrator logs.");
+    }
   }
 
   private async handleSessionPageCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
@@ -1271,6 +1304,10 @@ export class TelegramGateway {
       }
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Skipping session name..." });
       await this.completeNewSession(wizard.instanceId, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("asession:")) {
+      await this.handleSessionSelectCallback(callback, topicId);
       return;
     }
     if (topicId && data?.startsWith("alist_sessions:")) {

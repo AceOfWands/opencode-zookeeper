@@ -374,6 +374,24 @@ export class AgentInteractionService {
     });
   }
 
+  async selectSession(instanceId: string, sessionId: string): Promise<OpenCodeSession> {
+    return await this.withOpenCodeClient(instanceId, async client => {
+      const session = await client.selectSession(sessionId);
+      const statePath = this.stateFile(instanceId);
+      await updateInstanceState<InstanceState>(
+        statePath,
+        state => {
+          state.sessionId = session.id;
+          state.lastInteractionAt = Date.now();
+        },
+        { identityFingerprint: "", sessionId: session.id }
+      );
+      this.stopOpenCodeEventWatcher(instanceId);
+      this.startOpenCodeEventWatcher(instanceId, client, session.id);
+      return session;
+    });
+  }
+
   async createNewSession(instanceId: string, oldSessionTitle?: string): Promise<OpenCodeSession> {
     return await this.withOpenCodeClient(instanceId, async client => {
       const instance = this.registry.get(instanceId);
