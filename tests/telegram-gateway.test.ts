@@ -170,11 +170,11 @@ describe("Telegram private topics", () => {
       expect.objectContaining({ permissionId: "permission-1" }), "123", "always"
     );
     expect(sent()).toContainEqual(expect.objectContaining({
-      ephemeral_message_parameters: {
-        callback_query_id: "p-choice",
-        replace_callback_query_message: true
-      },
-      text: "Permission granted for the persistent scope."
+      chat_id: "123",
+      message_thread_id: 7,
+      message_id: 501,
+      text: "Permission granted for the persistent scope.",
+      reply_markup: { inline_keyboard: [] }
     }));
   });
 

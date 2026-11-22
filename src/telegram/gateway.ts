@@ -379,22 +379,22 @@ export class TelegramGateway {
     return message.message_id;
   }
 
-  private async sendEphemeralCallbackReply(
-    callbackId: string,
-    text: string,
-    replaceOriginal: boolean = true
+  private async editPermissionMessage(
+    topicId: string,
+    messageId: number,
+    text: string
   ): Promise<boolean> {
     try {
-      await this.api("sendMessage", {
-        ephemeral_message_parameters: {
-          callback_query_id: callbackId,
-          replace_callback_query_message: replaceOriginal
-        },
-        text
+      await this.api("editMessageText", {
+        chat_id: config.TELEGRAM_OWNER_USER_ID,
+        message_thread_id: Number(topicId),
+        message_id: messageId,
+        text,
+        reply_markup: { inline_keyboard: [] }
       });
       return true;
     } catch (error) {
-      logger.warn({ err: error, callbackId }, "Telegram ephemeral callback reply failed");
+      logger.warn({ err: error, topicId, messageId }, "Telegram permission message edit failed");
       return false;
     }
   }
@@ -613,7 +613,16 @@ export class TelegramGateway {
           if (request.id === permission.permissionId) this.permissionWidgets.delete(widgetId);
         }
         try {
-          await this.send(topicId, "Permission decision sent. The agent is continuing.", message.reply_to_message?.message_id);
+          const confirmation = reply === "reject"
+            ? "Permission denied."
+            : reply === "always"
+              ? "Permission granted for the persistent scope."
+              : "Permission granted for this request.";
+          const originalMessageId = message.reply_to_message?.message_id;
+          const edited = originalMessageId
+            ? await this.editPermissionMessage(topicId, originalMessageId, confirmation)
+            : false;
+          if (!edited) await this.send(topicId, confirmation, originalMessageId);
         } catch (error) {
           logger.error({ err: error, topicId, permissionId: permission.permissionId }, "Permission accepted but confirmation failed");
         }
@@ -1224,8 +1233,8 @@ export class TelegramGateway {
           : reply === "always"
             ? "Permission granted for the persistent scope."
             : "Permission granted for this request.";
-        const sentEphemeral = await this.sendEphemeralCallbackReply(callback.id, confirmation);
-        if (!sentEphemeral) {
+        const edited = await this.editPermissionMessage(topicId, messageId, confirmation);
+        if (!edited) {
           await this.send(topicId, confirmation, messageId);
         }
       } catch (error) {
