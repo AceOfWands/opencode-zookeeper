@@ -11,7 +11,12 @@ import type {
   OpenCodeProvider, OpenCodeQuestionRequest
 } from "../opencode/client.js";
 import { AudioTranscriber } from "./audio-transcriber.js";
-import { renderTelegramHtml } from "./markdown.js";
+import {
+  renderTelegramHtml,
+  splitTelegramHtml,
+  splitTelegramText,
+  TELEGRAM_MESSAGE_MAX_LENGTH
+} from "./markdown.js";
 import { LRUCache } from "lru-cache";
 
 interface TelegramFile {
@@ -82,20 +87,11 @@ interface InteractionCallbacks {
 }
 
 const MAX_AUDIO_SIZE = 20 * 1024 * 1024;
-const MAX_MESSAGE_LENGTH = 4096;
+const MAX_MESSAGE_LENGTH = TELEGRAM_MESSAGE_MAX_LENGTH;
 
-function splitText(text: string): string[] {
-  const chunks: string[] = [];
-  let chunk = "";
-  for (const character of text) {
-    if (chunk.length + character.length > MAX_MESSAGE_LENGTH) {
-      chunks.push(chunk);
-      chunk = "";
-    }
-    chunk += character;
-  }
-  if (chunk) chunks.push(chunk);
-  return chunks;
+function isTelegramMarkupParseError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /can't parse entities|can't find end of|unsupported start tag/i.test(error.message);
 }
 
 export class TelegramGateway {
@@ -262,7 +258,14 @@ export class TelegramGateway {
 
   private async send(topicId: string | undefined, text: string, replyTo?: number): Promise<number> {
     let firstId: number | undefined;
-    for (const chunk of splitText(text)) {
+    const rawChunks = splitTelegramText(text);
+    const htmlChunks = config.TELEGRAM_MESSAGE_FORMAT_MODE === "markdown"
+      ? splitTelegramHtml(renderTelegramHtml(text))
+      : rawChunks;
+    let fallbackToRaw = false;
+
+    for (let index = 0; index < htmlChunks.length; index++) {
+      const chunk = fallbackToRaw ? (rawChunks[index] ?? "") : htmlChunks[index] ?? "";
       const payload = {
         chat_id: config.TELEGRAM_OWNER_USER_ID,
         ...(topicId ? { message_thread_id: Number(topicId) } : {}),
@@ -270,16 +273,20 @@ export class TelegramGateway {
         ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {})
       };
       let message: { message_id: number };
-      if (config.TELEGRAM_MESSAGE_FORMAT_MODE === "markdown") {
+      if (config.TELEGRAM_MESSAGE_FORMAT_MODE === "markdown" && !fallbackToRaw) {
         try {
           message = await this.api<{ message_id: number }>("sendMessage", {
             ...payload,
-            text: renderTelegramHtml(chunk),
             parse_mode: "HTML"
           });
         } catch (error) {
-          logger.warn({ err: error, topicId }, "Telegram rich-text rendering failed; retrying as plain text");
-          message = await this.api<{ message_id: number }>("sendMessage", payload);
+          if (!isTelegramMarkupParseError(error)) throw error;
+          fallbackToRaw = true;
+          logger.warn({ err: error, topicId }, "Telegram rich-text rendering failed; falling back to plain text");
+          message = await this.api<{ message_id: number }>("sendMessage", {
+            ...payload,
+            text: rawChunks[index] ?? ""
+          });
         }
       } else {
         message = await this.api<{ message_id: number }>("sendMessage", payload);
@@ -288,6 +295,20 @@ export class TelegramGateway {
         throw new Error("Telegram did not return a valid message ID");
       }
       firstId ??= message.message_id;
+    }
+    if (fallbackToRaw) {
+      for (let index = htmlChunks.length; index < rawChunks.length; index++) {
+        const message = await this.api<{ message_id: number }>("sendMessage", {
+          chat_id: config.TELEGRAM_OWNER_USER_ID,
+          ...(topicId ? { message_thread_id: Number(topicId) } : {}),
+          text: rawChunks[index] ?? "",
+          ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {})
+        });
+        if (!Number.isSafeInteger(message.message_id) || message.message_id <= 0) {
+          throw new Error("Telegram did not return a valid message ID");
+        }
+        firstId ??= message.message_id;
+      }
     }
     if (!firstId) throw new Error("Cannot send an empty Telegram message");
     return firstId;
