@@ -119,6 +119,7 @@ export class TelegramGateway {
     instanceId: string;
     sessions: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
     nextCursor?: string;
+    previousCursor?: string;
     search?: string;
   }>({ max: 100, ttl: 5 * 60 * 1000 });
   private readonly modelCacheTtlMs = 5 * 60 * 1000;
@@ -803,7 +804,13 @@ export class TelegramGateway {
       try {
         const response = await this.callbacks.listSessions(instance.id, 100, undefined, search);
         const sessions = response.data ?? response.items ?? response.sessions ?? [];
-        this.sessionCache.set(topicId, { instanceId: instance.id, sessions, nextCursor: response.cursor?.next, search });
+        this.sessionCache.set(topicId, {
+          instanceId: instance.id,
+          sessions,
+          nextCursor: response.cursor?.next,
+          previousCursor: response.cursor?.previous,
+          search
+        });
         await this.sendSessionPage(topicId, 0);
       } catch (error) {
         logger.error({ err: error, topicId, instanceId: instance.id, search }, "Search OpenCode sessions failed");
@@ -822,7 +829,12 @@ export class TelegramGateway {
       try {
         const response = await this.callbacks.listSessions(instance.id, 100);
         const sessions = response.data ?? response.items ?? response.sessions ?? [];
-        this.sessionCache.set(topicId, { instanceId: instance.id, sessions, nextCursor: response.cursor?.next });
+        this.sessionCache.set(topicId, {
+          instanceId: instance.id,
+          sessions,
+          nextCursor: response.cursor?.next,
+          previousCursor: response.cursor?.previous
+        });
         await this.sendSessionPage(topicId, 0);
       } catch (error) {
         logger.error({ err: error, topicId, instanceId: instance.id }, "List OpenCode sessions failed");
@@ -975,7 +987,37 @@ export class TelegramGateway {
       await this.send(topicId, "The session list expired. Run /list-sessions again.");
       return;
     }
-    const start = page * this.sessionPageSize;
+    let start = page * this.sessionPageSize;
+
+    while (start >= cached.sessions.length && cached.nextCursor) {
+      try {
+        const response = cached.search
+          ? await this.callbacks.listSessions(instance.id, 100, cached.nextCursor, cached.search)
+          : await this.callbacks.listSessions(instance.id, 100, cached.nextCursor);
+        const sessions = response.data ?? response.items ?? response.sessions ?? [];
+        const knownIds = new Set(cached.sessions.map(session => session.id));
+        for (const session of sessions) {
+          if (!knownIds.has(session.id)) {
+            cached.sessions.push(session);
+            knownIds.add(session.id);
+          }
+        }
+        cached.nextCursor = response.cursor?.next;
+        cached.previousCursor = response.cursor?.previous;
+      } catch (error) {
+        logger.error({
+          err: error,
+          topicId,
+          instanceId: instance.id,
+          cursor: cached.nextCursor,
+          search: cached.search
+        }, "Load next OpenCode session page failed");
+        await this.send(topicId, "Could not load more sessions. Check the orchestrator logs.");
+        return;
+      }
+    }
+
+    start = page * this.sessionPageSize;
     const visible = cached.sessions.slice(start, start + this.sessionPageSize);
     if (visible.length === 0) {
       await this.send(topicId, cached.search
@@ -992,7 +1034,7 @@ export class TelegramGateway {
       text: `Select ${session.title?.trim().slice(0, 30) || `session ${start + index + 1}`}`,
       callback_data: `asession:${page}:${index}`
     }]);
-    if (start + visible.length < cached.sessions.length) {
+    if (start + visible.length < cached.sessions.length || cached.nextCursor) {
       keyboard.push([{ text: "Load next page", callback_data: `alist_sessions:${page + 1}` }]);
     }
     if (page > 0) {

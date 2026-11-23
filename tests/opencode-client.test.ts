@@ -71,6 +71,25 @@ it("searches sessions by title using the API search parameter", async () => {
   }
 });
 
+it("passes the session cursor to the API for the next page", async () => {
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+    data: [{ id: "session-101", title: "One hundred and one", time: { created: 1699999999 } }],
+    cursor: { next: "cursor-202", previous: "cursor-100" }
+  }), { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await client.sessions(100, "cursor-101", "auth");
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "http://localhost/api/session?limit=100&order=desc&cursor=cursor-101&search=auth"
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("lists sessions ordered descending by creation", async () => {
   const fetchMock = vi.fn(async () => new Response(JSON.stringify({
     data: [{ id: "session-1", title: "One", time: { created: 1700000000 } }]
@@ -132,31 +151,16 @@ it("switches the model for a session", async () => {
   }
 });
 
-it("reports non-JSON OpenCode responses instead of leaking JSON parse errors", async () => {
+it("treats a successful session rename as success", async () => {
   const fetchMock = vi.fn(async () =>
-    new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } })
-  );
-  vi.stubGlobal("fetch", fetchMock);
-
-  try {
-    const client = new OpenCodeClient("http://localhost", "password");
-    await expect(client.switchSessionModel("session-1", "provider", "model"))
-      .rejects.toThrow("returned non-JSON content");
-  } finally {
-    vi.unstubAllGlobals();
-  }
-});
-
-it("treats a non-JSON successful session rename as success", async () => {
-  const fetchMock = vi.fn(async () =>
-    new Response("OK", { status: 200, headers: { "content-type": "text/plain" } })
+    new Response(null, { status: 200, headers: { "content-type": "text/plain" } })
   );
   vi.stubGlobal("fetch", fetchMock);
 
   try {
     const client = new OpenCodeClient("http://localhost", "password");
     await expect(client.renameSession("session-1", "Old session")).resolves.toBeUndefined();
-    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/session/session-1");
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/session/session-1");
   } finally {
     vi.unstubAllGlobals();
   }

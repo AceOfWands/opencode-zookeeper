@@ -397,6 +397,66 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("loads the next OpenCode session batch when Telegram reaches a cursor boundary", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.listSessions
+      .mockResolvedValueOnce({
+        data: Array.from({ length: 100 }, (_, index) => ({
+          id: `session-${100 - index}`,
+          title: `Session ${100 - index}`
+        })),
+        cursor: { next: "cursor-100", previous: undefined }
+      })
+      .mockResolvedValueOnce({
+        data: Array.from({ length: 10 }, (_, index) => ({
+          id: `session-${101 + index}`,
+          title: `Session ${101 + index}`
+        })),
+        cursor: { next: undefined, previous: "cursor-100" }
+      });
+
+    await gateway.handleUpdate(message(7, "/list-sessions") as never);
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "sessions-cursor-next",
+        from: { id: 123, is_bot: false },
+        message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "alist_sessions:10"
+      }
+    } as never);
+
+    expect(callbacks.listSessions).toHaveBeenNthCalledWith(2, "agent-7", 100, "cursor-100");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining("Sessions (newest first, page 11)")
+    }));
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      reply_markup: expect.objectContaining({
+        inline_keyboard: expect.arrayContaining([[
+          expect.objectContaining({ text: "Previous page" })
+        ]])
+      })
+    }));
+
+    await gateway.handleUpdate({
+      update_id: 3,
+      callback_query: {
+        id: "sessions-cursor-back",
+        from: { id: 123, is_bot: false },
+        message: { message_id: 502, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "alist_sessions:9"
+      }
+    } as never);
+
+    expect(callbacks.listSessions).toHaveBeenCalledTimes(2);
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining("Sessions (newest first, page 10)")
+    }));
+  });
+
   it("only creates a session from an agent topic and accepts no arguments", async () => {
     const { gateway, callbacks, sent } = setup();
 
