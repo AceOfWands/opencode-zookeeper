@@ -332,6 +332,58 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("blocks session switching while a prompt turn or queued message is active", async () => {
+    const { gateway, callbacks, onMessage } = setup();
+    let finish!: (value: string) => void;
+    onMessage.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+
+    const first = gateway.handleUpdate(message(7, "first prompt"));
+    await Promise.resolve();
+    callbacks.listSessions.mockResolvedValue({
+      data: [{ id: "session-blocked", title: "Blocked", time: { created: 1700000000 } }]
+    });
+    await gateway.handleUpdate(message(7, "/list-sessions"));
+
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "blocked-select",
+        from: { id: 123, is_bot: false },
+        message: { message_id: 502, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "asession:0:0"
+      }
+    } as never);
+
+    expect(callbacks.selectSession).not.toHaveBeenCalled();
+    finish("done");
+    await first;
+  });
+
+  it("blocks session switching while a question is pending but still accepts its answer", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.postQuestion("7", "Agent", {
+      id: "question-blocked",
+      sessionID: "session",
+      questions: [{ question: "Continue?", options: [{ label: "Yes" }, { label: "No" }], custom: false }]
+    });
+    callbacks.listSessions.mockResolvedValue({
+      data: [{ id: "session-blocked", title: "Blocked", time: { created: 1700000000 } }]
+    });
+    await gateway.handleUpdate(message(7, "/list-sessions"));
+
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "blocked-select",
+        from: { id: 123, is_bot: false },
+        message: { message_id: 502, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "asession:0:0"
+      }
+    } as never);
+    expect(callbacks.selectSession).not.toHaveBeenCalled();
+    expect(sent().some(payload => payload.text?.includes("Session switching is unavailable"))).toBe(true);
+  });
+
   it("rejects search-session outside agent topics and with no query", async () => {
     const { gateway, callbacks, sent } = setup();
 

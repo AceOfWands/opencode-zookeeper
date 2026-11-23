@@ -99,6 +99,7 @@ export class TelegramGateway {
   private controller?: AbortController;
   private polling?: Promise<void>;
   private readonly promptQueues = new Map<string, Promise<void>>();
+  private readonly pendingInteractionIds = new Map<string, Set<string>>();
   private nextInlineWidgetId = 1;
   private nextDraftId = 1;
   private draftQueues = new Map<string, Promise<void>>();
@@ -437,7 +438,35 @@ export class TelegramGateway {
     await this.api("sendDocument", form);
   }
 
+  private beginPendingInteraction(topicId: string, interactionId: string): void {
+    const ids = this.pendingInteractionIds.get(topicId) ?? new Set<string>();
+    ids.add(interactionId);
+    this.pendingInteractionIds.set(topicId, ids);
+  }
+
+  private endPendingInteraction(topicId: string, interactionId: string): void {
+    const ids = this.pendingInteractionIds.get(topicId);
+    if (!ids) return;
+    ids.delete(interactionId);
+    if (ids.size === 0) this.pendingInteractionIds.delete(topicId);
+  }
+
+  private isSessionSwitchBlocked(topicId: string): boolean {
+    return this.promptQueues.has(topicId) || (this.pendingInteractionIds.get(topicId)?.size ?? 0) > 0;
+  }
+
+  private async rejectSessionSwitch(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+    await this.api("answerCallbackQuery", {
+      callback_query_id: callback.id,
+      text: "Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.",
+      show_alert: true
+    });
+  }
+
   async postQuestion(topicId: string, displayName: string, request: OpenCodeQuestionRequest): Promise<string> {
+    const pendingId = `question:${request.id}`;
+    this.beginPendingInteraction(topicId, pendingId);
+    try {
     const lines = [`${displayName} needs your input. Reply to the final message to continue.`, ""];
     request.questions.forEach((question, index) => {
       lines.push(`${index + 1}. ${question.header ? `${question.header}: ` : ""}${question.question}`);
@@ -481,9 +510,16 @@ export class TelegramGateway {
     }
     const messageId = await this.sendWithKeyboard(topicId, text, keyboard);
     return String(messageId);
+    } catch (error) {
+      this.endPendingInteraction(topicId, pendingId);
+      throw error;
+    }
   }
 
   async postPermission(topicId: string, displayName: string, request: OpenCodePermissionRequest): Promise<string> {
+    const pendingId = `permission:${request.id}`;
+    this.beginPendingInteraction(topicId, pendingId);
+    try {
     const lines = [
       `## **${displayName} needs permission**`,
       "",
@@ -524,6 +560,10 @@ export class TelegramGateway {
       [choices],
     );
     return String(messageId);
+    } catch (error) {
+      this.endPendingInteraction(topicId, pendingId);
+      throw error;
+    }
   }
 
   private async postInteractionMessage(topicId: string, text: string): Promise<string> {
@@ -608,6 +648,7 @@ export class TelegramGateway {
       const question = replyId ? this.callbacks.getPendingByThread(topicId, replyId) : undefined;
       if (question) {
         await this.callbacks.submitAnswer(question, String(message.from.id), input);
+        this.endPendingInteraction(topicId, `question:${question.questionId}`);
         for (const [widgetId, widget] of this.questionWidgets) {
           if (widget.request.id === question.questionId) {
             this.questionWidgets.delete(widgetId);
@@ -631,6 +672,7 @@ export class TelegramGateway {
           return;
         }
         await this.callbacks.submitPermissionReply(permission, String(message.from.id), reply);
+        this.endPendingInteraction(topicId, `permission:${permission.permissionId}`);
         for (const [widgetId, request] of this.permissionWidgets) {
           if (request.id === permission.permissionId) this.permissionWidgets.delete(widgetId);
         }
@@ -871,6 +913,10 @@ export class TelegramGateway {
         await this.send(topicId, "Usage: /new-session");
         return;
       }
+      if (topicId && this.isSessionSwitchBlocked(topicId)) {
+        await this.send(topicId, "Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.");
+        return;
+      }
       this.newSessionWizard = { instanceId: instance.id, topicId };
       await this.sendWithKeyboard(
         topicId,
@@ -1084,6 +1130,10 @@ export class TelegramGateway {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The selected session is no longer available.", show_alert: true });
       return;
     }
+    if (this.isSessionSwitchBlocked(topicId)) {
+      await this.rejectSessionSwitch(callback, topicId);
+      return;
+    }
     await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Selecting session..." });
     try {
       const selected = await this.callbacks.selectSession(instance.id, session.id);
@@ -1120,6 +1170,10 @@ export class TelegramGateway {
   }
 
   private async completeNewSession(instanceId: string, topicId: string, oldSessionTitle?: string): Promise<void> {
+    if (this.isSessionSwitchBlocked(topicId)) {
+      await this.send(topicId, "Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.");
+      return;
+    }
     this.newSessionWizard = undefined;
     try {
       const session = await this.callbacks.createNewSession(instanceId, oldSessionTitle);
@@ -1200,6 +1254,7 @@ export class TelegramGateway {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting answer..." });
       try {
         await this.callbacks.submitAnswer(pending, String(callback.from.id), option.label);
+        this.endPendingInteraction(topicId, `question:${pending.questionId}`);
         this.questionWidgets.delete(widgetId);
         await this.send(topicId, "Answer sent. The agent is continuing.", messageId);
       } catch (error) {
@@ -1254,6 +1309,7 @@ export class TelegramGateway {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting answers..." });
       try {
         await this.callbacks.submitAnswer(pending, String(callback.from.id), answers.join("\n"));
+        this.endPendingInteraction(topicId, `question:${pending.questionId}`);
         this.questionWidgets.delete(widgetId);
         await this.send(topicId, "Answers sent. The agent is continuing.", messageId);
       } catch (error) {
@@ -1290,6 +1346,7 @@ export class TelegramGateway {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting decision..." });
       try {
         await this.callbacks.submitPermissionReply(pending, String(callback.from.id), reply);
+        this.endPendingInteraction(topicId, `permission:${pending.permissionId}`);
         this.permissionWidgets.delete(widgetId);
         const confirmation = reply === "reject"
           ? "Permission denied."
@@ -1385,6 +1442,10 @@ export class TelegramGateway {
       const wizard = this.newSessionWizard;
       if (!wizard || wizard.topicId !== topicId) {
         await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This request expired.", show_alert: true });
+        return;
+      }
+      if (this.isSessionSwitchBlocked(topicId)) {
+        await this.rejectSessionSwitch(callback, topicId);
         return;
       }
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Skipping session name..." });
