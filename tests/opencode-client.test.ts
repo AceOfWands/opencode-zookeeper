@@ -147,6 +147,21 @@ it("reports non-JSON OpenCode responses instead of leaking JSON parse errors", a
   }
 });
 
+it("treats a non-JSON successful session rename as success", async () => {
+  const fetchMock = vi.fn(async () =>
+    new Response("OK", { status: 200, headers: { "content-type": "text/plain" } })
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await expect(client.renameSession("session-1", "Old session")).resolves.toBeUndefined();
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/session/session-1");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("submits prompts asynchronously without waiting for the generated response", async () => {
   const fetchMock = vi.fn(async (_input: unknown, _init?: unknown) =>
     new Response(null, { status: 204 })
