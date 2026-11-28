@@ -21,6 +21,70 @@ it("reports when OpenCode does not become healthy before the timeout", async () 
   expect(health).toHaveBeenCalledOnce();
 });
 
+it("prefers v2 when both info endpoints are available, even for concurrent requests", async () => {
+  const fetchMock = vi.fn(async (input: unknown) => {
+    if (String(input).endsWith("/api/info")) {
+      return new Response(JSON.stringify({ version: "1.2.3", pid: 1, urls: [], paths: { tmp: "/tmp" } }));
+    }
+    return new Response(JSON.stringify({ apiVersion: "v1" }));
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await expect(Promise.all([client.getApiVersion(), client.getApiVersion()])).resolves.toEqual(["v2", "v2"]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["http://localhost/api/info"]);
+    expect(client.supportsV2).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("falls back to legacy info when v2 is unavailable", async () => {
+  const fetchMock = vi.fn(async (input: unknown) => String(input).endsWith("/api/info")
+    ? new Response("Not found", { status: 404 })
+    : new Response(JSON.stringify({ apiVersion: "v1" })));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await expect(client.getApiVersion()).resolves.toBe("v1");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://localhost/api/info", "http://localhost/info"
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("prefers v2 info when requesting server information directly", async () => {
+  const fetchMock = vi.fn(async (_input: unknown) => new Response(JSON.stringify({ version: "1.2.3" })));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await expect(client.info()).resolves.toEqual({ version: "1.2.3" });
+    expect(client.supportsV2).toBe(true);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["http://localhost/api/info"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("uses legacy info when requesting server information and v2 is unavailable", async () => {
+  const fetchMock = vi.fn(async (input: unknown) => String(input).endsWith("/api/info")
+    ? new Response("Not found", { status: 404 })
+    : new Response(JSON.stringify({ apiVersion: "v1" })));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await expect(client.info()).resolves.toEqual({ apiVersion: "v1" });
+    expect(client.supportsV1).toBe(true);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://localhost/api/info", "http://localhost/info"
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("uses the provider and OAuth endpoints with the selected auth method", async () => {
   const responses: unknown[] = [
     { all: [{ id: "github-copilot", name: "GitHub Copilot" }], default: {}, connected: [] },
@@ -63,6 +127,7 @@ it("searches sessions by title using the API search parameter", async () => {
 
   try {
     const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = "v1";
     await client.sessions(100, undefined, "auth");
 
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session?limit=100&order=desc&search=auth");
@@ -80,6 +145,7 @@ it("passes the session cursor to the API for the next page", async () => {
 
   try {
     const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = "v1";
     await client.sessions(100, "cursor-101", "auth");
 
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
@@ -98,6 +164,7 @@ it("lists sessions ordered descending by creation", async () => {
 
   try {
     const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = "v1";
     const result = await client.sessions(100);
 
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session?limit=100&order=desc");
@@ -139,6 +206,7 @@ it("reads the current model from session details", async () => {
 
   try {
     const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = "v1";
     const result = await client.session("session-1");
 
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session/session-1");
@@ -214,14 +282,14 @@ it("switches the model for a session", async () => {
 });
 
 it("rejects direct model switching on v1 rather than calling an unsupported endpoint", async () => {
-  const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+  const fetchMock = vi.fn(async (_input: unknown) => new Response(null, { status: 404 }));
   vi.stubGlobal("fetch", fetchMock);
   try {
     const client = new OpenCodeClient("http://localhost", "password");
     await expect(client.switchSessionModel("session-1", "provider", "model"))
       .rejects.toThrow("OpenCode v1 does not support switching");
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      "http://localhost/info", "http://localhost/api/info"
+      "http://localhost/api/info", "http://localhost/info"
     ]);
   } finally {
     vi.unstubAllGlobals();
@@ -258,6 +326,7 @@ it("treats a successful session rename as success", async () => {
 
   try {
     const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = "v1";
     await expect(client.renameSession("session-1", "Old session")).resolves.toBeUndefined();
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session/session-1");
   } finally {
@@ -273,9 +342,10 @@ it("submits prompts asynchronously without waiting for the generated response", 
 
   try {
     const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = "v1";
     await client.promptAsync("session-1", "Analyze this repository");
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session/session-1/prompt_async");
     expect(JSON.parse(String((fetchMock.mock.calls.at(-1)?.[1] as RequestInit).body))).toEqual({
       parts: [{ type: "text", text: "Analyze this repository" }]
@@ -291,6 +361,7 @@ it("aborts an asynchronous session prompt", async () => {
 
   try {
     const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = "v1";
     await client.abortSession("session-1");
     expect(fetchMock).toHaveBeenCalledWith(
       "http://localhost/session/session-1/abort",
@@ -301,10 +372,10 @@ it("aborts an asynchronous session prompt", async () => {
   }
 });
 
-it("detects v2 from /info and uses v2 prompt routes and body", async () => {
+it("detects v2 from /api/info and uses v2 prompt routes and body", async () => {
   const fetchMock = vi.fn(async (input: unknown) => {
     const url = String(input);
-    if (url === "http://localhost/info") {
+    if (url === "http://localhost/api/info") {
       return new Response(JSON.stringify({ apiVersion: "v2" }), { status: 200 });
     }
     return new Response(JSON.stringify({ data: { parts: [{ type: "text", text: "ok" }] } }), { status: 200 });
@@ -321,7 +392,7 @@ it("detects v2 from /info and uses v2 prompt routes and body", async () => {
 
     expect(client.apiVersion).toBe("v2");
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
-      "http://localhost/info",
+      "http://localhost/api/info",
       "http://localhost/api/session/session-1/prompt",
       "http://localhost/api/session/session-1/prompt"
     ]);

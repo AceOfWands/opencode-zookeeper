@@ -159,17 +159,16 @@ export class OpenCodeClient {
     if (!this.apiVersionPromise) {
       this.apiVersionPromise = (async () => {
         try {
-          const legacy = await this.request<unknown>("GET", "/info");
-          const detected = this.classifyApiInfo(legacy);
-          this.apiVersion = detected ?? "v1";
+          await this.request<unknown>("GET", "/api/info");
+          this.apiVersion = "v2";
           return this.apiVersion;
         } catch {
-          // Some servers expose the v2 info route instead of the legacy /info route.
+          // Legacy servers may not expose the v2 info route.
         }
 
         try {
-          await this.request<unknown>("GET", "/api/info");
-          this.apiVersion = "v2";
+          const legacy = await this.request<unknown>("GET", "/info");
+          this.apiVersion = this.classifyApiInfo(legacy) ?? "v1";
         } catch {
           this.apiVersion = "v1";
         }
@@ -203,15 +202,14 @@ export class OpenCodeClient {
 
   async info(): Promise<unknown> {
     try {
-      const value = await this.request<unknown>("GET", "/info");
-      const detected = this.classifyApiInfo(value);
-      this.apiVersion = detected ?? "v1";
+      const value = await this.request<unknown>("GET", "/api/info");
+      this.apiVersion = "v2";
       this.apiVersionPromise = Promise.resolve(this.apiVersion);
       return value;
     } catch (error) {
       try {
-        const value = await this.request<unknown>("GET", "/api/info");
-        this.apiVersion = "v2";
+        const value = await this.request<unknown>("GET", "/info");
+        this.apiVersion = this.classifyApiInfo(value) ?? "v1";
         this.apiVersionPromise = Promise.resolve(this.apiVersion);
         return value;
       } catch {

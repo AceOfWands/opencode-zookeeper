@@ -138,6 +138,8 @@ OpenCode HTTP API is accessed internally from the orchestrator using `opencode s
 
 The OpenCode API is version-sensitive. This implementation uses `/global/health`, `/session`, `/session/:id/message`, `/session/:id/prompt_async`, `/event`, `/question/:id/reply`, `/session/:id/permissions/:permissionID`, `/provider`, `/provider/auth`, and `/provider/:id/oauth/{authorize,callback}`. The official V1 server documentation lists the provider route as `/provider` (not `/api/provider`). Review `GET /doc` for the exact OpenAPI contract in the deployed image.
 
+API detection checks `/api/info` for V2 first, then falls back to `/info` and V1.
+
 On V1, model selections are stored per session by the orchestrator and sent with each prompt, since the V1 server has no session model-switch endpoint. `/model` reports this stored selection; without one, the session API may not expose the model in use.
 
 ## API

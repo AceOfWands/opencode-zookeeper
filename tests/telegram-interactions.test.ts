@@ -117,6 +117,7 @@ it("creates and persists a new selected session", async () => {
     identityFingerprint: "test", sessionId: "old-session"
   }));
   const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
+    if (String(_input).endsWith("/info")) return new Response("Not found", { status: 404 });
     if (String(init?.method) === "POST" && String(_input).endsWith("/session")) {
       return new Response(JSON.stringify({ id: "new-session", title: "Agent - agent" }), { status: 200 });
     }
