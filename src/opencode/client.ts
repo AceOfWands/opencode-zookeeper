@@ -18,6 +18,7 @@ export interface OpenCodeSessionsResponse {
 }
 export interface OpenCodeMessage { info?: { id?: string; role?: string }; parts?: Array<{ type?: string; text?: string }> }
 export interface OpenCodeModel { id?: string; name?: string }
+export interface OpenCodePromptModel { providerID: string; modelID: string }
 export interface OpenCodeProvider { id: string; name: string; models?: Record<string, OpenCodeModel> }
 export interface OpenCodeProviderList {
   all: OpenCodeProvider[];
@@ -196,6 +197,10 @@ export class OpenCodeClient {
     return await this.detectApiVersion();
   }
 
+  getApiVersion(): Promise<OpenCodeApiVersion> {
+    return this.detectApiVersion();
+  }
+
   async info(): Promise<unknown> {
     try {
       const value = await this.request<unknown>("GET", "/info");
@@ -275,14 +280,12 @@ export class OpenCodeClient {
   async switchSessionModel(sessionId: string, providerId: string, modelId: string): Promise<void> {
     const encodedId = encodeURIComponent(sessionId);
     const version = await this.ensureApiVersion(`/api/session/${encodedId}/model`);
-    const route = version === "v2"
-      ? `/api/session/${encodedId}/model`
-      : `/session/${encodedId}/model`;
-    return this.request("POST", route, {
+    if (version !== "v2") throw new Error("OpenCode v1 does not support switching the session model via API");
+    return this.request("POST", `/api/session/${encodedId}/model`, {
       model: { providerID: providerId, id: modelId }
     });
   }
-  async prompt(sessionId: string, text: string): Promise<OpenCodeMessage> {
+  async prompt(sessionId: string, text: string, model?: OpenCodePromptModel): Promise<OpenCodeMessage> {
     const encodedId = encodeURIComponent(sessionId);
     const version = await this.ensureApiVersion(`/api/session/${encodedId}/prompt`);
     if (version === "v2") {
@@ -294,10 +297,11 @@ export class OpenCodeClient {
       return "data" in response && response.data ? response.data : response as OpenCodeMessage;
     }
     return this.request("POST", `/session/${encodedId}/message`, {
+      ...(model ? { model } : {}),
       parts: [{ type: "text", text }]
     });
   }
-  async promptAsync(sessionId: string, text: string): Promise<void> {
+  async promptAsync(sessionId: string, text: string, model?: OpenCodePromptModel): Promise<void> {
     const encodedId = encodeURIComponent(sessionId);
     const version = await this.ensureApiVersion(`/api/session/${encodedId}/prompt`);
     if (version === "v2") {
@@ -305,6 +309,7 @@ export class OpenCodeClient {
       return;
     }
     return this.request("POST", `/session/${encodedId}/prompt_async`, {
+      ...(model ? { model } : {}),
       parts: [{ type: "text", text }]
     });
   }

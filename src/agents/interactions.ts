@@ -7,7 +7,7 @@ import type { TelegramGateway } from "../telegram/gateway.js";
 import { AgentQuestionRegistry, type PendingAgentQuestion } from "./questions.js";
 import { AgentPermissionRegistry, type PendingAgentPermission } from "./permissions.js";
 import { parseQuestionAnswers } from "./question-answers.js";
-import { updateInstanceState, type InstanceState } from "../instance-state.js";
+import { legacyModelForSession, updateInstanceState, type InstanceState } from "../instance-state.js";
 import { AgentActivityCoordinator } from "./activity.js";
 import {
   isOpenCodePermissionRequest,
@@ -347,9 +347,25 @@ export class AgentInteractionService {
 
   async setModel(instanceId: string, providerId: string, modelId: string): Promise<void> {
     await this.withOpenCodeClient(instanceId, async client => {
-      const state = JSON.parse(await fs.readFile(this.stateFile(instanceId), "utf8")) as InstanceState;
-      if (!state.sessionId) throw new Error("OpenCode session state is missing");
-      await client.switchSessionModel(state.sessionId, providerId, modelId);
+      const statePath = this.stateFile(instanceId);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      const sessionId = state.sessionId;
+      if (!sessionId) throw new Error("OpenCode session state is missing");
+      if (await client.getApiVersion() === "v1") {
+        await client.session(sessionId);
+        const providers = await client.providers();
+        const provider = providers.all.find(item => item.id === providerId);
+        if (!provider || !Object.entries(provider.models ?? {}).some(([id, model]) => id === modelId || model.id === modelId)) {
+          throw new Error(`OpenCode model '${providerId}/${modelId}' is not available`);
+        }
+        await updateInstanceState<InstanceState>(statePath, current => {
+          if (current.sessionId !== sessionId) throw new Error("OpenCode session changed while selecting the model");
+          current.legacySessionModels = (current.legacySessionModels ?? []).filter(entry => entry.sessionId !== sessionId);
+          current.legacySessionModels.push({ sessionId, model: { providerID: providerId, modelID: modelId } });
+        }, { identityFingerprint: "" });
+        return;
+      }
+      await client.switchSessionModel(sessionId, providerId, modelId);
     });
   }
 
@@ -418,11 +434,14 @@ export class AgentInteractionService {
   }
 
   async getCurrentModel(instanceId: string): Promise<{ providerId: string; modelId: string; modelName?: string } | undefined> {
-    const state = JSON.parse(await fs.readFile(this.stateFile(instanceId), "utf8")) as InstanceState;
-    if (!state.sessionId) throw new Error("OpenCode session state is missing");
     return await this.withOpenCodeClient(instanceId, async client => {
-      const session = await client.session(state.sessionId!);
-      const selected = session.data.model;
+      const state = JSON.parse(await fs.readFile(this.stateFile(instanceId), "utf8")) as InstanceState;
+      if (!state.sessionId) throw new Error("OpenCode session state is missing");
+      const session = await client.session(state.sessionId);
+      const legacyModel = client.supportsV1 ? legacyModelForSession(state, state.sessionId) : undefined;
+      const selected = legacyModel
+        ? { providerID: legacyModel.providerID, id: legacyModel.modelID }
+        : session.data.model;
       if (!selected) return undefined;
       const providers = await client.providers();
       const provider = providers.all.find(item => item.id === selected.providerID);
@@ -478,6 +497,7 @@ export class AgentInteractionService {
       const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
       const sessionId = state.sessionId;
       if (!sessionId) throw new Error("OpenCode session state is missing");
+      const legacyModel = legacyModelForSession(state, sessionId);
       const saveInteractionTime = async () => {
         await updateInstanceState<InstanceState>(
           statePath,
@@ -504,7 +524,7 @@ export class AgentInteractionService {
           });
         });
         try {
-          await client.promptAsync(sessionId, text);
+          await client.promptAsync(sessionId, text, legacyModel);
           const response = await completion;
           await saveInteractionTime();
           return response || "I completed the request but returned no text.";
@@ -513,7 +533,7 @@ export class AgentInteractionService {
           throw error;
         }
       }
-      const message = await client.prompt(sessionId, text);
+      const message = await client.prompt(sessionId, text, legacyModel);
       await saveInteractionTime();
       return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
     } finally {

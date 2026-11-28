@@ -6,7 +6,7 @@ import type { TelegramGateway } from "./telegram/gateway.js";
 import { OpenCodeClient } from "./opencode/client.js";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { updateInstanceState, type InstanceState } from "./instance-state.js";
+import { legacyModelForSession, updateInstanceState, type InstanceState } from "./instance-state.js";
 import type { IdentityManifest } from "./types.js";
 
 export class AgentScheduler {
@@ -68,7 +68,7 @@ export class AgentScheduler {
               state => { state.lastAutonomyAt = Date.now(); },
               currentState
             );
-            const response = await client.prompt(currentState.sessionId, prompt);
+            const response = await client.prompt(currentState.sessionId, prompt, legacyModelForSession(currentState, currentState.sessionId));
             const text = OpenCodeClient.extractText(response);
             await updateInstanceState<InstanceState>(
               statePath,

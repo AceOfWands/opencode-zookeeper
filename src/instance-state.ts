@@ -1,11 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { OpenCodePromptModel } from "./opencode/client.js";
 
 export interface InstanceState {
   sessionId?: string;
   identityFingerprint: string;
   lastAutonomyAt?: number;
   lastInteractionAt?: number;
+  legacySessionModels?: Array<{ sessionId: string; model: OpenCodePromptModel }>;
+}
+
+export function legacyModelForSession(state: InstanceState, sessionId: string): OpenCodePromptModel | undefined {
+  return state.legacySessionModels?.find(entry => entry.sessionId === sessionId)?.model;
 }
 
 const updateQueues = new Map<string, Promise<void>>();

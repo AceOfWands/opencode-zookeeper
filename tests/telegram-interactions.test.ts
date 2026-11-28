@@ -186,3 +186,63 @@ it("handles legacy session details with no model without failing", async () => {
 
   await expect(service.getCurrentModel("agent")).resolves.toBeUndefined();
 });
+
+it("persists legacy model selections per session and sends them with prompts", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "telegram-legacy-model-selection-"));
+  const [{ config }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/config.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  config.instanceRoot = root;
+  const registry = {
+    get: () => ({ status: "running", containerId: "container", opencodeUrl: "http://opencode" }),
+    getOpenCodePassword: () => "password"
+  };
+  await mkdir(path.join(root, "agent"), { recursive: true });
+  await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+    identityFingerprint: "test", sessionId: "session-a"
+  }));
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/info")) return new Response("Not found", { status: 404 });
+    if (url.endsWith("/provider")) return new Response(JSON.stringify({
+      all: [{ id: "provider", name: "Provider", models: { model: { id: "model", name: "Model" } } }],
+      connected: ["provider"]
+    }), { status: 200 });
+    if (init?.method === "POST" && url.endsWith("/message")) {
+      return new Response(JSON.stringify({ parts: [{ type: "text", text: "Done" }] }), { status: 200 });
+    }
+    if (url.endsWith("/session/session-a")) return new Response(JSON.stringify({ id: "session-a" }), { status: 200 });
+    if (url.endsWith("/session/session-b")) return new Response(JSON.stringify({ id: "session-b" }), { status: 200 });
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const service = new AgentInteractionService(
+    registry as never, {} as never, new AgentActivityCoordinator(), async () => undefined
+  );
+  vi.spyOn(service, "startOpenCodeEventWatcher").mockImplementation(() => undefined);
+
+  await service.setModel("agent", "provider", "model");
+  await expect(service.getCurrentModel("agent")).resolves.toEqual({
+    providerId: "provider", modelId: "model", modelName: "Model"
+  });
+  await expect(service.setModel("agent", "provider", "missing")).rejects.toThrow("not available");
+  await expect(service.sendMessage("agent", "hello")).resolves.toBe("Done");
+  expect(fetchMock).toHaveBeenCalledWith("http://opencode/session/session-a/message", expect.objectContaining({
+    body: JSON.stringify({ model: { providerID: "provider", modelID: "model" }, parts: [{ type: "text", text: "hello" }] })
+  }));
+
+  await service.selectSession("agent", "session-b");
+  await expect(service.getCurrentModel("agent")).resolves.toBeUndefined();
+  await service.sendMessage("agent", "other");
+  expect(fetchMock).toHaveBeenCalledWith("http://opencode/session/session-b/message", expect.objectContaining({
+    body: JSON.stringify({ parts: [{ type: "text", text: "other" }] })
+  }));
+  await service.selectSession("agent", "session-a");
+  const restartedService = new AgentInteractionService(
+    registry as never, {} as never, new AgentActivityCoordinator(), async () => undefined
+  );
+  await expect(restartedService.getCurrentModel("agent")).resolves.toEqual({
+    providerId: "provider", modelId: "model", modelName: "Model"
+  });
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/model"))).toBe(false);
+});

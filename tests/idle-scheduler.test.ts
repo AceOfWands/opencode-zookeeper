@@ -8,20 +8,24 @@ import type { AgentRegistry } from "../src/agents/registry.js";
 import type { TelegramGateway } from "../src/telegram/gateway.js";
 import { updateInstanceState, type InstanceState } from "../src/instance-state.js";
 
-const { configMock } = vi.hoisted(() => ({
+const { configMock, promptMock } = vi.hoisted(() => ({
   configMock: {
     LOG_LEVEL: "silent",
     autonomyEnabled: false,
     AGENT_IDLE_TIMEOUT_SECONDS: 0,
     AUTONOMY_TICK_MS: 60_000,
     instanceRoot: ""
-  }
+  },
+  promptMock: vi.fn(async (_sessionId: string, _prompt: string, _model?: { providerID: string; modelID: string }) =>
+    ({ parts: [{ type: "text", text: "SILENT" }] }))
 }));
 
 vi.mock("../src/config.js", () => ({ config: configMock }));
 vi.mock("../src/opencode/client.js", () => ({
   OpenCodeClient: class {
-    async prompt() { return { parts: [{ type: "text", text: "SILENT" }] }; }
+    async prompt(sessionId: string, text: string, model?: { providerID: string; modelID: string }) {
+      return promptMock(sessionId, text, model);
+    }
     static extractText() { return "SILENT"; }
   }
 }));
@@ -34,6 +38,7 @@ const tempRoots: string[] = [];
 afterEach(async () => {
   for (const scheduler of schedulers.splice(0)) scheduler.stop();
   for (const root of tempRoots.splice(0)) await rm(root, { recursive: true, force: true });
+  promptMock.mockClear();
 });
 
 async function setup(status: string, lastInteractionAt: number, lastAutonomyAt = 0) {
@@ -135,6 +140,29 @@ describe("AgentScheduler idle handling", () => {
       const state = JSON.parse(await readFile(statePath, "utf8")) as { lastAutonomyAt?: number; lastInteractionAt?: number };
       expect(state.lastAutonomyAt).toBeGreaterThan(0);
       expect(state.lastInteractionAt).toBeGreaterThan(0);
+    });
+
+  });
+
+  it("uses the current session's legacy model for autonomy prompts", async () => {
+    configMock.autonomyEnabled = true;
+    configMock.AGENT_IDLE_TIMEOUT_SECONDS = 1_800;
+    const previousInteraction = Date.now() - 10_000;
+    const { scheduler, statePath } = await setup("idle", previousInteraction);
+    await updateInstanceState<InstanceState>(statePath, state => {
+      state.legacySessionModels = [
+        { sessionId: "session-test", model: { providerID: "provider", modelID: "model" } }
+      ];
+    }, { identityFingerprint: "" });
+
+    scheduler.start();
+
+    await vi.waitFor(async () => {
+      expect(promptMock).toHaveBeenCalledWith(
+        "session-test", expect.any(String), { providerID: "provider", modelID: "model" }
+      );
+      const state = JSON.parse(await readFile(statePath, "utf8")) as InstanceState;
+      expect(state.lastInteractionAt).toBeGreaterThan(previousInteraction);
     });
   });
 
