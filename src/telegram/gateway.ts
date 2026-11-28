@@ -84,6 +84,7 @@ interface InteractionCallbacks {
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
   completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
   restartAgent: (instanceId: string) => Promise<void>;
+  isProcessingInteraction: (instanceId: string) => boolean;
 }
 
 const MAX_AUDIO_SIZE = 20 * 1024 * 1024;
@@ -189,6 +190,7 @@ export class TelegramGateway {
         { command: "agent_create", description: "Create an agent with explicit arguments" },
         { command: "models", description: "List or search available models in an agent topic" },
         { command: "model", description: "Show the current model in an agent topic" },
+        { command: "status", description: "Show the agent status in its topic" },
         { command: "new_session", description: "Create a new OpenCode session for this agent" },
         { command: "list_sessions", description: "List sessions for this agent" },
         { command: "search_session", description: "Search sessions by title" },
@@ -830,6 +832,18 @@ export class TelegramGateway {
       await this.send(topicId, `Creating ${displayName}...`);
       const instance = await this.createAgent(identityId, displayName);
       await this.send(topicId, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
+    } else if (command === "/status") {
+      const instance = topicId && this.registry.getByTopic(topicId);
+      if (!instance) {
+        await this.send(topicId, "Use this command in an agent topic.");
+        return;
+      }
+      if (args.length !== 0) {
+        await this.send(topicId, "Usage: /status");
+        return;
+      }
+      const interaction = this.callbacks.isProcessingInteraction(instance.id) ? "in progress" : "none";
+      await this.send(topicId, `Agent: ${instance.displayName}\nRuntime status: ${instance.status}\nOrchestrator interaction: ${interaction}`);
     } else if (command === "/model") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {

@@ -57,7 +57,8 @@ function setup() {
     createNewSession: vi.fn(async () => ({ id: "session-new", title: "Agent - agent-7" })),
     listSessions: vi.fn(async () => ({ data: [] })),
     selectSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId, title: "Selected session" })),
-    restartAgent: vi.fn(async () => {})
+    restartAgent: vi.fn(async () => {}),
+    isProcessingInteraction: vi.fn(() => false)
   };
   const gateway = new TelegramGateway(registry as never, { list: vi.fn().mockResolvedValue([]) } as never,
     onMessage, vi.fn() as never, callbacks);
@@ -226,6 +227,7 @@ describe("Telegram private topics", () => {
           expect.objectContaining({ command: "identities" }),
           expect.objectContaining({ command: "models" }),
           expect.objectContaining({ command: "model" }),
+          expect.objectContaining({ command: "status" }),
           expect.objectContaining({ command: "agent_oauth" }),
           expect.objectContaining({ command: "reboot" })
         ])
@@ -253,6 +255,47 @@ describe("Telegram private topics", () => {
       message_thread_id: 7,
       text: "Agent rebooted."
     }));
+  });
+
+  it("reports the topic agent's runtime status and ongoing orchestrator interaction", async () => {
+    const { gateway, callbacks, onMessage, sent } = setup();
+    callbacks.isProcessingInteraction.mockReturnValueOnce(true);
+
+    await gateway.handleUpdate(message(7, "/status"));
+    await gateway.handleUpdate(message(8, "/status"));
+
+    expect(callbacks.isProcessingInteraction.mock.calls).toEqual([["agent-7"], ["agent-8"]]);
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: "Agent: Agent\nRuntime status: running\nOrchestrator interaction: in progress"
+    }));
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 8,
+      text: "Agent: Other\nRuntime status: idle\nOrchestrator interaction: none"
+    }));
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it("rejects status requests outside an agent topic or with arguments", async () => {
+    const { gateway, callbacks, sent } = setup();
+
+    await gateway.handleUpdate(message(9, "/status"));
+    await gateway.handleUpdate({
+      update_id: 1,
+      message: {
+        message_id: 10, chat: { id: 123, type: "private" },
+        from: { id: 123, is_bot: false }, text: "/status"
+      }
+    });
+    await gateway.handleUpdate(message(7, "/status extra"));
+    await gateway.handleUpdate(message(7, "/status", { from: { id: 456, is_bot: false } }));
+
+    expect(callbacks.isProcessingInteraction).not.toHaveBeenCalled();
+    expect(sent()).toEqual([
+      expect.objectContaining({ message_thread_id: 9, text: "Use this command in an agent topic." }),
+      expect.objectContaining({ text: "Use this command in an agent topic." }),
+      expect.objectContaining({ message_thread_id: 7, text: "Usage: /status" })
+    ]);
   });
 
   it("asks for the old session name before creating a new session", async () => {
@@ -333,12 +376,18 @@ describe("Telegram private topics", () => {
   });
 
   it("blocks session switching while a prompt turn or queued message is active", async () => {
-    const { gateway, callbacks, onMessage } = setup();
+    const { gateway, callbacks, onMessage, sent } = setup();
     let finish!: (value: string) => void;
     onMessage.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
 
     const first = gateway.handleUpdate(message(7, "first prompt"));
     await Promise.resolve();
+    callbacks.isProcessingInteraction.mockReturnValue(true);
+    await gateway.handleUpdate(message(7, "/status"));
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: expect.stringContaining("Orchestrator interaction: in progress")
+    }));
     callbacks.listSessions.mockResolvedValue({
       data: [{ id: "session-blocked", title: "Blocked", time: { created: 1700000000 } }]
     });
