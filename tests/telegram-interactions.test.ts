@@ -132,3 +132,32 @@ it("creates and persists a new selected session", async () => {
   expect(state.sessionId).toBe("new-session");
   expect(fetchMock).toHaveBeenCalledWith("http://opencode/session", expect.objectContaining({ method: "POST" }));
 });
+
+it("lists and searches legacy OpenCode sessions", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "telegram-legacy-sessions-"));
+  const [{ config }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/config.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  config.instanceRoot = root;
+  const registry = {
+    get: () => ({ status: "running", containerId: "container", opencodeUrl: "http://opencode" }),
+    getOpenCodePassword: () => "password"
+  };
+  const sessions = [
+    { id: "older", title: "Auth research", time: { created: 100 } },
+    { id: "newer", title: "Auth design", time: { created: 200 } },
+    { id: "other", title: "Other", time: { created: 300 } }
+  ];
+  vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
+    if (String(input).endsWith("/info")) return new Response("Not found", { status: 404 });
+    return new Response(JSON.stringify(sessions), { status: 200 });
+  }));
+  const service = new AgentInteractionService(
+    registry as never, {} as never, new AgentActivityCoordinator(), async () => undefined
+  );
+
+  const all = await service.listSessions("agent");
+  expect(all.data?.map(session => session.id)).toEqual(["other", "newer", "older"]);
+  const filtered = await service.listSessions("agent", 100, undefined, "auth");
+  expect(filtered.data?.map(session => session.id)).toEqual(["newer", "older"]);
+});

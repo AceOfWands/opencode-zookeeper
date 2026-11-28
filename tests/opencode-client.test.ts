@@ -65,7 +65,7 @@ it("searches sessions by title using the API search parameter", async () => {
     const client = new OpenCodeClient("http://localhost", "password");
     await client.sessions(100, undefined, "auth");
 
-    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/session?limit=100&order=desc&search=auth");
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session?limit=100&order=desc&search=auth");
   } finally {
     vi.unstubAllGlobals();
   }
@@ -82,8 +82,8 @@ it("passes the session cursor to the API for the next page", async () => {
     const client = new OpenCodeClient("http://localhost", "password");
     await client.sessions(100, "cursor-101", "auth");
 
-    expect(fetchMock.mock.calls[0][0]).toBe(
-      "http://localhost/api/session?limit=100&order=desc&cursor=cursor-101&search=auth"
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      "http://localhost/session?limit=100&order=desc&cursor=cursor-101&search=auth"
     );
   } finally {
     vi.unstubAllGlobals();
@@ -100,8 +100,29 @@ it("lists sessions ordered descending by creation", async () => {
     const client = new OpenCodeClient("http://localhost", "password");
     const result = await client.sessions(100);
 
-    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/session?limit=100&order=desc");
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session?limit=100&order=desc");
     expect(result.data?.[0]?.id).toBe("session-1");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("normalizes the legacy session array for session list consumers", async () => {
+  const sessions = [
+    { id: "session-1", title: "First", time: { created: 1700000000 } },
+    { id: "session-2", title: "Second", time: { created: 1700000001 } }
+  ];
+  const fetchMock = vi.fn(async (input: unknown) => {
+    if (String(input).endsWith("/info")) return new Response("Not found", { status: 404 });
+    return new Response(JSON.stringify(sessions), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await expect(client.sessions()).resolves.toEqual({ data: sessions });
+    expect(client.apiVersion).toBe("v1");
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session?limit=100&order=desc");
   } finally {
     vi.unstubAllGlobals();
   }
@@ -120,7 +141,7 @@ it("reads the current model from session details", async () => {
     const client = new OpenCodeClient("http://localhost", "password");
     const result = await client.session("session-1");
 
-    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/session/session-1");
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session/session-1");
     expect(result.data.model).toEqual({
       id: "big-pickle",
       providerID: "opencode",
@@ -141,9 +162,9 @@ it("switches the model for a session", async () => {
     const client = new OpenCodeClient("http://localhost", "password");
     await client.switchSessionModel("session-1", "github-copilot", "gpt-4o");
 
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/session/session-1/model");
-    expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))).toEqual({
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session/session-1/model");
+    expect(JSON.parse(String((fetchMock.mock.calls.at(-1)?.[1] as RequestInit).body))).toEqual({
       model: { providerID: "github-copilot", id: "gpt-4o" }
     });
   } finally {
@@ -160,7 +181,7 @@ it("treats a successful session rename as success", async () => {
   try {
     const client = new OpenCodeClient("http://localhost", "password");
     await expect(client.renameSession("session-1", "Old session")).resolves.toBeUndefined();
-    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/session/session-1");
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session/session-1");
   } finally {
     vi.unstubAllGlobals();
   }
@@ -176,9 +197,9 @@ it("submits prompts asynchronously without waiting for the generated response", 
     const client = new OpenCodeClient("http://localhost", "password");
     await client.promptAsync("session-1", "Analyze this repository");
 
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/session/session-1/prompt_async");
-    expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))).toEqual({
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/session/session-1/prompt_async");
+    expect(JSON.parse(String((fetchMock.mock.calls.at(-1)?.[1] as RequestInit).body))).toEqual({
       parts: [{ type: "text", text: "Analyze this repository" }]
     });
   } finally {
@@ -197,6 +218,33 @@ it("aborts an asynchronous session prompt", async () => {
       "http://localhost/session/session-1/abort",
       expect.objectContaining({ method: "POST" })
     );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("detects v2 from /info and uses v2 prompt routes and body", async () => {
+  const fetchMock = vi.fn(async (input: unknown) => {
+    const url = String(input);
+    if (url === "http://localhost/info") {
+      return new Response(JSON.stringify({ apiVersion: "v2" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ data: { parts: [{ type: "text", text: "ok" }] } }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    expect(client.apiVersion).toBeUndefined();
+
+    await client.prompt("session-1", "Hello");
+
+    expect(client.apiVersion).toBe("v2");
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
+      "http://localhost/info",
+      "http://localhost/api/session/session-1/prompt"
+    ]);
+    expect(JSON.parse(String((fetchMock.mock.calls[1][1] as RequestInit).body))).toEqual({ text: "Hello" });
   } finally {
     vi.unstubAllGlobals();
   }

@@ -60,6 +60,8 @@ export interface OpenCodeEvent {
   properties: Record<string, unknown>;
 }
 
+export type OpenCodeApiVersion = "v1" | "v2";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -88,14 +90,28 @@ export function isOpenCodePermissionRequest(value: unknown): value is OpenCodePe
 }
 
 export class OpenCodeClient {
+  apiVersion: OpenCodeApiVersion | undefined;
+  private apiVersionPromise: Promise<OpenCodeApiVersion> | undefined;
+
   constructor(private readonly baseUrl: string, private readonly password: string) {}
 
+  get supportsV1(): boolean {
+    return this.apiVersion === "v1";
+  }
+
+  get supportsV2(): boolean {
+    return this.apiVersion === "v2";
+  }
+
+  private authHeader(): string {
+    return `Basic ${Buffer.from(`opencode:${this.password}`).toString("base64")}`;
+  }
+
   private async request<T>(method: string, route: string, body?: unknown): Promise<T> {
-    const auth = Buffer.from(`opencode:${this.password}`).toString("base64");
     const response = await fetch(`${this.baseUrl}${route}`, {
       method,
       headers: {
-        Authorization: `Basic ${auth}`,
+        Authorization: this.authHeader(),
         ...(body === undefined ? {} : { "Content-Type": "application/json" })
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -113,7 +129,90 @@ export class OpenCodeClient {
     }
   }
 
-  health(): Promise<{ healthy: boolean; version: string }> {
+  private classifyApiInfo(value: unknown): OpenCodeApiVersion | undefined {
+    if (!isRecord(value)) return undefined;
+    for (const key of ["apiVersion", "api", "apiType", "type"]) {
+      const candidate = value[key];
+      if (typeof candidate === "string") {
+        const normalized = candidate.trim().toLowerCase();
+        if (normalized === "v1" || normalized === "1" || normalized === "one") return "v1";
+        if (normalized === "v2" || normalized === "2" || normalized === "two") return "v2";
+      }
+    }
+    if (value.supportsV2 === true) return "v2";
+    if (value.supportsV1 === true) return "v1";
+    if (typeof value.version === "string") {
+      const normalized = value.version.trim().toLowerCase();
+      if (normalized === "v1" || normalized.startsWith("1.")) return "v1";
+      if (normalized === "v2" || normalized.startsWith("2.")) return "v2";
+    }
+    return undefined;
+  }
+
+  private async detectApiVersion(): Promise<OpenCodeApiVersion> {
+    if (this.apiVersion) return this.apiVersion;
+    if (!this.apiVersionPromise) {
+      this.apiVersionPromise = (async () => {
+        try {
+          const legacy = await this.request<unknown>("GET", "/info");
+          const detected = this.classifyApiInfo(legacy);
+          this.apiVersion = detected ?? "v1";
+          return this.apiVersion;
+        } catch {
+          // Some servers expose the v2 info route instead of the legacy /info route.
+        }
+
+        try {
+          await this.request<unknown>("GET", "/api/info");
+          this.apiVersion = "v2";
+        } catch {
+          this.apiVersion = "v1";
+        }
+        return this.apiVersion;
+      })();
+    }
+    return await this.apiVersionPromise;
+  }
+
+  private isVersionSensitiveRoute(route: string): boolean {
+    return route === "/info"
+      || route === "/api/info"
+      || route === "/global/health"
+      || route === "/event"
+      || route.startsWith("/api/question/")
+      || route.startsWith("/question/")
+      || route === "/session"
+      || route.startsWith("/session/")
+      || route === "/api/session"
+      || route.startsWith("/api/session/");
+  }
+
+  private async ensureApiVersion(route: string): Promise<OpenCodeApiVersion | undefined> {
+    if (!this.isVersionSensitiveRoute(route)) return this.apiVersion;
+    return await this.detectApiVersion();
+  }
+
+  async info(): Promise<unknown> {
+    try {
+      const value = await this.request<unknown>("GET", "/info");
+      const detected = this.classifyApiInfo(value);
+      this.apiVersion = detected ?? "v1";
+      this.apiVersionPromise = Promise.resolve(this.apiVersion);
+      return value;
+    } catch (error) {
+      try {
+        const value = await this.request<unknown>("GET", "/api/info");
+        this.apiVersion = "v2";
+        this.apiVersionPromise = Promise.resolve(this.apiVersion);
+        return value;
+      } catch {
+        throw error;
+      }
+    }
+  }
+
+  async health(): Promise<{ healthy: boolean; version: string }> {
+    await this.ensureApiVersion("/global/health");
     return this.request("GET", "/global/health");
   }
   providers(): Promise<OpenCodeProviderList> {
@@ -131,53 +230,118 @@ export class OpenCodeClient {
       ...(code === undefined ? {} : { code })
     });
   }
-  createSession(title: string): Promise<OpenCodeSession> {
-    return this.request("POST", "/session", { title });
+  async createSession(title: string): Promise<OpenCodeSession> {
+    const version = await this.ensureApiVersion("/session");
+    const route = version === "v2" ? "/api/session" : "/session";
+    return this.request("POST", route, { title });
   }
-  session(sessionId: string): Promise<OpenCodeSessionResponse> {
-    return this.request("GET", `/api/session/${encodeURIComponent(sessionId)}`);
+  async session(sessionId: string): Promise<OpenCodeSessionResponse> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}`);
+    const route = version === "v2"
+      ? `/api/session/${encodedId}`
+      : `/session/${encodedId}`;
+    return this.request("GET", route);
   }
   async selectSession(sessionId: string): Promise<OpenCodeSession> {
-    const response = await this.request<OpenCodeSessionResponse>("GET", `/api/session/${encodeURIComponent(sessionId)}`);
-    return response.data;
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}`);
+    const route = version === "v2"
+      ? `/api/session/${encodedId}`
+      : `/session/${encodedId}`;
+    const response = await this.request<OpenCodeSessionResponse>("GET", route);
+    if ("data" in response) return response.data;
+    return response as unknown as OpenCodeSession;
   }
-  sessions(limit = 100, cursor?: string, search?: string): Promise<OpenCodeSessionsResponse> {
+  async sessions(limit = 100, cursor?: string, search?: string): Promise<OpenCodeSessionsResponse> {
     const params = new URLSearchParams({ limit: String(limit), order: "desc" });
     if (cursor) params.set("cursor", cursor);
     if (search?.trim()) params.set("search", search.trim());
-    return this.request("GET", `/api/session?${params.toString()}`);
+    const version = await this.ensureApiVersion("/api/session");
+    const baseRoute = version === "v2" ? "/api/session" : "/session";
+    const response = await this.request<OpenCodeSession[] | OpenCodeSessionsResponse>(
+      "GET", `${baseRoute}?${params.toString()}`
+    );
+    return Array.isArray(response) ? { data: response } : response;
   }
-  renameSession(sessionId: string, title: string): Promise<void> {
-    return this.request("PATCH", `/session/${encodeURIComponent(sessionId)}`, { title });
+  async renameSession(sessionId: string, title: string): Promise<void> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}`);
+    const route = version === "v2"
+      ? `/api/session/${encodedId}`
+      : `/session/${encodedId}`;
+    return this.request("PATCH", route, { title });
   }
-  switchSessionModel(sessionId: string, providerId: string, modelId: string): Promise<void> {
-    return this.request("POST", `/api/session/${encodeURIComponent(sessionId)}/model`, {
+  async switchSessionModel(sessionId: string, providerId: string, modelId: string): Promise<void> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}/model`);
+    const route = version === "v2"
+      ? `/api/session/${encodedId}/model`
+      : `/session/${encodedId}/model`;
+    return this.request("POST", route, {
       model: { providerID: providerId, id: modelId }
     });
   }
-  prompt(sessionId: string, text: string): Promise<OpenCodeMessage> {
-    return this.request("POST", `/session/${encodeURIComponent(sessionId)}/message`, {
+  async prompt(sessionId: string, text: string): Promise<OpenCodeMessage> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}/prompt`);
+    if (version === "v2") {
+      const response = await this.request<{ data?: OpenCodeMessage } | OpenCodeMessage>(
+        "POST",
+        `/api/session/${encodedId}/prompt`,
+        { text }
+      );
+      return "data" in response && response.data ? response.data : response as OpenCodeMessage;
+    }
+    return this.request("POST", `/session/${encodedId}/message`, {
       parts: [{ type: "text", text }]
     });
   }
-  promptAsync(sessionId: string, text: string): Promise<void> {
-    return this.request("POST", `/session/${encodeURIComponent(sessionId)}/prompt_async`, {
+  async promptAsync(sessionId: string, text: string): Promise<void> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}/prompt`);
+    if (version === "v2") {
+      await this.request("POST", `/api/session/${encodedId}/prompt`, { text });
+      return;
+    }
+    return this.request("POST", `/session/${encodedId}/prompt_async`, {
       parts: [{ type: "text", text }]
     });
   }
-  abortSession(sessionId: string): Promise<void> {
-    return this.request("POST", `/session/${encodeURIComponent(sessionId)}/abort`);
+  async abortSession(sessionId: string): Promise<void> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}/interrupt`);
+    const route = version === "v2"
+      ? `/api/session/${encodedId}/interrupt`
+      : `/session/${encodedId}/abort`;
+    return this.request("POST", route);
   }
-  messages(sessionId: string, limit = 20): Promise<OpenCodeMessage[]> {
-    return this.request("GET", `/session/${encodeURIComponent(sessionId)}/message?limit=${limit}`);
+  async messages(sessionId: string, limit = 20): Promise<OpenCodeMessage[]> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}/message`);
+    const baseRoute = version === "v2"
+      ? `/api/session/${encodedId}/message`
+      : `/session/${encodedId}/message`;
+    return this.request("GET", `${baseRoute}?limit=${limit}`);
   }
-  replyQuestion(questionId: string, answers: string[][]): Promise<boolean> {
-    return this.request("POST", `/question/${encodeURIComponent(questionId)}/reply`, { answers });
+  async replyQuestion(questionId: string, answers: string[][]): Promise<boolean> {
+    const encodedId = encodeURIComponent(questionId);
+    const version = this.apiVersion ?? "v1";
+    const route = version === "v2"
+      ? `/api/question/${encodedId}/reply`
+      : `/question/${encodedId}/reply`;
+    return this.request("POST", route, { answers });
   }
-  replyPermission(sessionId: string, permissionId: string, reply: OpenCodePermissionReply): Promise<boolean> {
+  async replyPermission(sessionId: string, permissionId: string, reply: OpenCodePermissionReply): Promise<boolean> {
+    const encodedSessionId = encodeURIComponent(sessionId);
+    const encodedPermissionId = encodeURIComponent(permissionId);
+    const version = this.apiVersion ?? "v1";
+    const route = version === "v2"
+      ? `/api/session/${encodedSessionId}/permission/${encodedPermissionId}/reply`
+      : `/session/${encodedSessionId}/permissions/${encodedPermissionId}`;
     return this.request(
       "POST",
-      `/session/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`,
+      route,
       { response: reply }
     );
   }
