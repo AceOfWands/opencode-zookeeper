@@ -562,6 +562,18 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("reports when model information is unavailable", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.getCurrentModel.mockResolvedValue(undefined);
+
+    await gateway.handleUpdate(message(7, "/model") as never);
+
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7,
+      text: "No model information is available for this agent."
+    }));
+  });
+
   it("searches available models by provider, ID or name", async () => {
     const { gateway, callbacks, sent } = setup();
     callbacks.listModels.mockResolvedValue([

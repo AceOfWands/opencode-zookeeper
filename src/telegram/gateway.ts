@@ -844,7 +844,7 @@ export class TelegramGateway {
         const model = await this.callbacks.getCurrentModel(instance.id);
         await this.send(topicId, model
           ? `Current model: ${model.providerId}/${model.modelId}${model.modelName ? ` - ${model.modelName}` : ""}`
-          : "No model has been selected for this agent.");
+          : "No model information is available for this agent.");
       } catch (error) {
         logger.error({ err: error, topicId, instanceId: instance.id }, "Get current model failed");
         await this.send(topicId, "Could not get the current model. Check the orchestrator logs.");

@@ -66,6 +66,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isOpenCodeSession(value: unknown): value is OpenCodeSession {
+  return isRecord(value) && typeof value.id === "string";
+}
+
 export function isOpenCodeQuestionRequest(value: unknown): value is OpenCodeQuestionRequest {
   if (!isRecord(value) || typeof value.id !== "string" || typeof value.sessionID !== "string" ||
       !Array.isArray(value.questions) || value.questions.length === 0) return false;
@@ -241,17 +245,13 @@ export class OpenCodeClient {
     const route = version === "v2"
       ? `/api/session/${encodedId}`
       : `/session/${encodedId}`;
-    return this.request("GET", route);
+    const response = await this.request<unknown>("GET", route);
+    if (isRecord(response) && isOpenCodeSession(response.data)) return { data: response.data };
+    if (isOpenCodeSession(response)) return { data: response };
+    throw new Error(`OpenCode GET ${route} returned an invalid session`);
   }
   async selectSession(sessionId: string): Promise<OpenCodeSession> {
-    const encodedId = encodeURIComponent(sessionId);
-    const version = await this.ensureApiVersion(`/api/session/${encodedId}`);
-    const route = version === "v2"
-      ? `/api/session/${encodedId}`
-      : `/session/${encodedId}`;
-    const response = await this.request<OpenCodeSessionResponse>("GET", route);
-    if ("data" in response) return response.data;
-    return response as unknown as OpenCodeSession;
+    return (await this.session(sessionId)).data;
   }
   async sessions(limit = 100, cursor?: string, search?: string): Promise<OpenCodeSessionsResponse> {
     const params = new URLSearchParams({ limit: String(limit), order: "desc" });

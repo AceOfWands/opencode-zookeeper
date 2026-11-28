@@ -152,6 +152,45 @@ it("reads the current model from session details", async () => {
   }
 });
 
+it("normalizes legacy session details for both reading and selection", async () => {
+  const session = { id: "session-1", title: "Legacy session" };
+  const fetchMock = vi.fn(async (input: unknown) => {
+    if (String(input).endsWith("/info")) return new Response("Not found", { status: 404 });
+    return new Response(JSON.stringify(session), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await expect(client.session("session-1")).resolves.toEqual({ data: session });
+    await expect(client.selectSession("session-1")).resolves.toEqual(session);
+    expect(client.supportsV1).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves wrapped v2 session details and rejects malformed responses", async () => {
+  const fetchMock = vi.fn(async (input: unknown) => {
+    if (String(input).endsWith("/info")) {
+      return new Response(JSON.stringify({ apiVersion: "v2" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ data: { id: "session-1" } }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    await expect(client.session("session-1")).resolves.toEqual({ data: { id: "session-1" } });
+    await expect(client.selectSession("session-1")).resolves.toEqual({ id: "session-1" });
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("http://localhost/api/session/session-1");
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ data: null }), { status: 200 }));
+    await expect(client.session("session-1")).rejects.toThrow("returned an invalid session");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("switches the model for a session", async () => {
   const fetchMock = vi.fn(async (_input: unknown, _init?: unknown) =>
     new Response(null, { status: 204 })

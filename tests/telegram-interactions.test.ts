@@ -161,3 +161,28 @@ it("lists and searches legacy OpenCode sessions", async () => {
   const filtered = await service.listSessions("agent", 100, undefined, "auth");
   expect(filtered.data?.map(session => session.id)).toEqual(["newer", "older"]);
 });
+
+it("handles legacy session details with no model without failing", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "telegram-legacy-model-"));
+  const [{ config }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/config.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  config.instanceRoot = root;
+  const registry = {
+    get: () => ({ status: "running", containerId: "container", opencodeUrl: "http://opencode" }),
+    getOpenCodePassword: () => "password"
+  };
+  await mkdir(path.join(root, "agent"), { recursive: true });
+  await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+    identityFingerprint: "test", sessionId: "session"
+  }));
+  vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
+    if (String(input).endsWith("/info")) return new Response("Not found", { status: 404 });
+    return new Response(JSON.stringify({ id: "session", title: "Legacy session" }), { status: 200 });
+  }));
+  const service = new AgentInteractionService(
+    registry as never, {} as never, new AgentActivityCoordinator(), async () => undefined
+  );
+
+  await expect(service.getCurrentModel("agent")).resolves.toBeUndefined();
+});
