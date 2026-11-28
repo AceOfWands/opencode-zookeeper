@@ -27,8 +27,8 @@ try {
 const registry = new AgentRegistry();
 const runtime = new DockerRuntime();
 let manager!: AgentManager;
-const telegram = new TelegramGateway(registry, catalog, async (instanceId, text, draft) => {
-  return await manager.sendMessage(instanceId, text, draft);
+const telegram = new TelegramGateway(registry, catalog, async (instanceId, text, draft, attachment) => {
+  return await manager.sendMessage(instanceId, text, draft, attachment);
 }, (identityId, displayName) => manager.create(identityId, displayName),
 {
   getPendingByThread: (channelId, threadTs) => manager.getPendingQuestion(channelId, threadTs),

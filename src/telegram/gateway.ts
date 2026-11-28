@@ -38,6 +38,11 @@ interface TelegramMessage {
   voice?: TelegramFile;
   audio?: TelegramFile;
   document?: TelegramFile;
+  photo?: TelegramFile[];
+  video?: TelegramFile;
+  animation?: TelegramFile;
+  video_note?: TelegramFile;
+  sticker?: TelegramFile;
 }
 
 interface TelegramUpdate {
@@ -87,7 +92,7 @@ interface InteractionCallbacks {
   isProcessingInteraction: (instanceId: string) => boolean;
 }
 
-const MAX_AUDIO_SIZE = 20 * 1024 * 1024;
+const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const MAX_MESSAGE_LENGTH = TELEGRAM_MESSAGE_MAX_LENGTH;
 
 function isTelegramMarkupParseError(error: unknown): boolean {
@@ -139,7 +144,8 @@ export class TelegramGateway {
     private readonly onMessage: (
       instanceId: string,
       text: string,
-      draft?: { onText: (text: string) => void | Promise<void> }
+      draft?: { onText: (text: string) => void | Promise<void> },
+      attachment?: { filename: string; content: Buffer }
     ) => Promise<string | void>,
     private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>,
     private readonly callbacks: InteractionCallbacks,
@@ -574,19 +580,34 @@ export class TelegramGateway {
     return String(await this.send(topicId, "Reply to this message with your answer to the request above."));
   }
 
-  private async transcribe(file: TelegramFile): Promise<string> {
-    if (!this.audioTranscriber) throw new Error("Audio transcription is not configured");
-    if (file.file_size && file.file_size > MAX_AUDIO_SIZE) throw new Error("Telegram audio exceeds the 20 MB download limit");
+  private async downloadFile(file: TelegramFile): Promise<Buffer> {
+    if (file.file_size !== undefined && file.file_size > MAX_FILE_SIZE) throw new Error("Telegram file exceeds the 20 MB download limit");
     const info = await this.api<{ file_path?: string; file_size?: number }>("getFile", { file_id: file.file_id });
     if (!info.file_path || !/^[a-zA-Z0-9_./-]+$/.test(info.file_path) || info.file_path.split("/").includes("..")) {
       throw new Error("Telegram returned an invalid file path");
     }
-    if (info.file_size && info.file_size > MAX_AUDIO_SIZE) throw new Error("Telegram audio exceeds the 20 MB download limit");
+    if (info.file_size !== undefined && info.file_size > MAX_FILE_SIZE) throw new Error("Telegram file exceeds the 20 MB download limit");
     const response = await fetch(`https://api.telegram.org/file/bot${config.TELEGRAM_BOT_TOKEN}/${info.file_path}`);
     if (!response.ok) throw new Error(`Telegram file download failed: HTTP ${response.status}`);
-    const audio = Buffer.from(await response.arrayBuffer());
-    if (audio.length > MAX_AUDIO_SIZE) throw new Error("Telegram audio exceeds the 20 MB download limit");
-    return this.audioTranscriber.transcribe(audio, file.file_name ?? "audio.ogg", file.mime_type ?? "audio/ogg");
+    if (!response.body) throw new Error("Telegram file download returned no body");
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > MAX_FILE_SIZE) {
+          await reader.cancel();
+          throw new Error("Telegram file exceeds the 20 MB download limit");
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, size);
   }
 
   async handleUpdate(update: TelegramUpdate): Promise<void> {
@@ -623,7 +644,10 @@ export class TelegramGateway {
     }
     try {
       const text = message.text ?? message.caption ?? "";
-      if (text.startsWith("/")) {
+      const audioFile = message.voice ?? message.audio ?? (message.document?.mime_type?.startsWith("audio/") ? message.document : undefined);
+      const file = message.document ?? message.photo?.at(-1) ?? message.video ?? message.animation
+        ?? message.video_note ?? message.sticker ?? message.voice ?? message.audio;
+      if (!file && text.startsWith("/")) {
         await this.handleCommand(topicId, text);
         return;
       }
@@ -638,16 +662,20 @@ export class TelegramGateway {
       if (!topicId) return;
       const instance = this.registry.getByTopic(topicId);
       if (!instance || !["running", "idle", "stopped"].includes(instance.status)) return;
-      const file = message.voice ?? message.audio ?? (message.document?.mime_type?.startsWith("audio/") ? message.document : undefined);
-      if (message.document && !file) {
-        await this.send(topicId, "I can currently process audio attachments only.");
-        return;
-      }
-      const transcript = file ? await this.transcribe(file) : "";
-      const input = [text, transcript].filter(Boolean).join("\n\n");
-      if (!input) return;
       const replyId = message.reply_to_message && String(message.reply_to_message.message_id);
       const question = replyId ? this.callbacks.getPendingByThread(topicId, replyId) : undefined;
+      const permission = replyId ? this.callbacks.getPendingPermissionByThread(topicId, replyId) : undefined;
+      let input = text;
+      if ((question || permission) && file) {
+        if (!audioFile || !this.audioTranscriber) {
+          await this.send(topicId, "Please reply to this request with text or configured audio transcription, not a file.");
+          return;
+        }
+        const content = await this.downloadFile(audioFile);
+        const transcript = await this.audioTranscriber.transcribe(content, audioFile.file_name ?? "audio.ogg", audioFile.mime_type ?? "audio/ogg");
+        input = [text, transcript].filter(Boolean).join("\n\n");
+      }
+      if (!input && !file) return;
       if (question) {
         await this.callbacks.submitAnswer(question, String(message.from.id), input);
         this.endPendingInteraction(topicId, `question:${question.questionId}`);
@@ -663,7 +691,6 @@ export class TelegramGateway {
         }
         return;
       }
-      const permission = replyId ? this.callbacks.getPendingPermissionByThread(topicId, replyId) : undefined;
       if (permission) {
         const decision = input.trim().toLowerCase();
         const reply: OpenCodePermissionReply | undefined = decision === "allow once" ? "once"
@@ -696,6 +723,18 @@ export class TelegramGateway {
       }
       const previous = this.promptQueues.get(topicId) ?? Promise.resolve();
       const operation = previous.catch(() => undefined).then(async () => {
+        let attachment: { filename: string; content: Buffer } | undefined;
+        if (file) {
+          const content = await this.downloadFile(file);
+          const filename = file.file_name ?? (message.document ? "attachment.bin" : message.photo ? "photo.jpg" : message.video ? "video.mp4"
+            : message.animation ? "animation.mp4" : message.video_note ? "video-note.mp4"
+              : message.sticker ? "sticker.webp" : "audio.ogg");
+          attachment = { filename, content };
+          if (audioFile && this.audioTranscriber) {
+            const transcript = await this.audioTranscriber.transcribe(content, filename, audioFile.mime_type ?? "audio/ogg");
+            input = [input, transcript].filter(Boolean).join("\n\n");
+          }
+        }
         const draftId = this.nextDraftId++;
         this.draftTargets.set(draftId, { topicId, instanceId: instance.id });
         await this.sendDraft(topicId, draftId, "");
@@ -724,7 +763,7 @@ export class TelegramGateway {
           }, 300);
         };
         try {
-          const response = await this.onMessage(instance.id, input, { onText: updateDraft });
+          const response = await this.onMessage(instance.id, input, { onText: updateDraft }, attachment);
           if (draftTimer) clearTimeout(draftTimer);
           if (response) {
             await this.sendDraft(topicId, draftId, response.slice(0, MAX_MESSAGE_LENGTH));
@@ -742,7 +781,10 @@ export class TelegramGateway {
       finally { if (this.promptQueues.get(topicId) === operation) this.promptQueues.delete(topicId); }
     } catch (error) {
       logger.error({ err: error, topicId, updateId: update.update_id }, "Telegram message handling failed");
-      await this.send(topicId, "I could not process that message. Please check the format and orchestrator logs.");
+      const explanation = error instanceof Error && error.message === "Telegram file exceeds the 20 MB download limit"
+        ? "Telegram files cannot exceed 20 MB."
+        : "I could not process that message. Please check the format and orchestrator logs.";
+      await this.send(topicId, explanation);
     }
   }
 

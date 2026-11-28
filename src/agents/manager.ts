@@ -43,7 +43,8 @@ export class AgentManager {
       registry,
       telegram,
       this.activity,
-      id => lifecycle.ensureRunning(id)
+      id => lifecycle.ensureRunning(id),
+      runtime
     );
     lifecycle = new AgentLifecycleService(
       catalog,
@@ -101,9 +102,10 @@ export class AgentManager {
   async sendMessage(
     id: string,
     text: string,
-    draft?: { onText: (text: string) => void | Promise<void> }
+    draft?: { onText: (text: string) => void | Promise<void> },
+    attachment?: { filename: string; content: Buffer }
   ): Promise<string> {
-    return this.interactions.sendMessage(id, text, draft);
+    return this.interactions.sendMessage(id, text, draft, attachment);
   }
 
   async stopDraft(id: string): Promise<void> {

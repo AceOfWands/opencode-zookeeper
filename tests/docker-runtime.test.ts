@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PassThrough } from "node:stream";
+import * as tar from "tar-stream";
 
 const {
   createContainer,
@@ -98,6 +99,7 @@ describe("DockerRuntime", () => {
       }),
       inspect: vi.fn().mockResolvedValue({ ExitCode: 0 })
     });
+
     demuxStream.mockImplementation((source, stdout, stderr) => {
       source.on("data", chunk => stdout.write(Buffer.from(chunk).subarray(8)));
       source.once("end", () => {
@@ -120,6 +122,59 @@ describe("DockerRuntime", () => {
       Env: ["GIT_TERMINAL_PROMPT=0"]
     });
     expect(demuxStream).toHaveBeenCalledWith(stream, expect.any(PassThrough), expect.any(PassThrough));
+  });
+
+  it("copies an attachment to a unique readable temporary path without trusting its filename", async () => {
+    const entries: Array<{ name: string; mode: number; uid: number; gid: number; content: string }> = [];
+    const putArchive = vi.fn(async (stream: NodeJS.ReadableStream, options: { path: string }) => {
+      expect(options.path).toBe("/tmp");
+      const extract = tar.extract();
+      extract.on("entry", (header, entry, next) => {
+        const chunks: Buffer[] = [];
+        entry.on("data", chunk => chunks.push(Buffer.from(chunk)));
+        entry.on("end", () => {
+          entries.push({ name: header.name, mode: header.mode, uid: header.uid, gid: header.gid, content: Buffer.concat(chunks).toString() });
+          next();
+        });
+        entry.resume();
+      });
+      stream.pipe(extract);
+      await new Promise<void>((resolve, reject) => {
+        extract.once("finish", resolve);
+        extract.once("error", reject);
+      });
+    });
+    getContainer.mockReturnValue({ putArchive });
+    const runtime = new DockerRuntime();
+    const exec = vi.spyOn(runtime, "exec")
+      .mockResolvedValueOnce({ output: "1000\n1001\n", exitCode: 0 })
+      .mockResolvedValueOnce({ output: "", exitCode: 0 });
+    const filePath = await runtime.putTemporaryFile("container-id", "../report.txt", Buffer.from("data"));
+    expect(filePath).toMatch(/^\/workspace\/tmp\/telegram-[\da-f-]+\/\.\._report\.txt$/);
+    const directory = filePath.split("/")[3];
+    expect(entries).toEqual([
+      expect.objectContaining({ name: directory, mode: 0o700, uid: 1000, gid: 1001 }),
+      { name: `${directory}/.._report.txt`, mode: 0o600, uid: 1000, gid: 1001, content: "data" }
+    ]);
+    expect(exec).toHaveBeenLastCalledWith("container-id", "sh", expect.arrayContaining([
+      `/tmp/${directory}`, `/workspace/tmp/${directory}`
+    ]), "/workspace");
+  });
+
+  it("reports workspace transfer failures and removes the staging directory", async () => {
+    const putArchive = vi.fn(async (stream: NodeJS.ReadableStream) => {
+      for await (const _chunk of stream) { /* consume archive */ }
+    });
+    getContainer.mockReturnValue({ putArchive });
+    const runtime = new DockerRuntime();
+    const exec = vi.spyOn(runtime, "exec")
+      .mockResolvedValueOnce({ output: "1000\n1000\n", exitCode: 0 })
+      .mockResolvedValueOnce({ output: "permission denied", exitCode: 1 })
+      .mockResolvedValueOnce({ output: "", exitCode: 0 });
+    await expect(runtime.putTemporaryFile("container-id", "file.txt", Buffer.from("data")))
+      .rejects.toThrow("permission denied");
+    expect(exec).toHaveBeenLastCalledWith("container-id", "rm",
+      ["-rf", "--", expect.stringMatching(/^\/tmp\/telegram-[\da-f-]+$/)], "/workspace");
   });
 
   it("pulls a missing image before creating its container", async () => {

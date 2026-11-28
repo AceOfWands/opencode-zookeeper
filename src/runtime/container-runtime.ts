@@ -16,6 +16,7 @@ export interface ContainerRuntime {
     workingDirectory: string,
     env?: Record<string, string>
   ): Promise<{ output: string; exitCode: number }>;
+  putTemporaryFile(id: string, filename: string, content: Buffer): Promise<string>;
   start(id: string): Promise<void>;
   stop(id: string): Promise<void>;
   remove(id: string): Promise<void>;

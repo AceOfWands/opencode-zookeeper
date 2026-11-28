@@ -216,6 +216,7 @@ it("persists legacy model selections per session and sends them with prompts", a
     if (url.endsWith("/session/session-b")) return new Response(JSON.stringify({ id: "session-b" }), { status: 200 });
     throw new Error(`Unexpected request: ${url}`);
   });
+
   vi.stubGlobal("fetch", fetchMock);
   const service = new AgentInteractionService(
     registry as never, {} as never, new AgentActivityCoordinator(), async () => undefined
@@ -246,4 +247,57 @@ it("persists legacy model selections per session and sends them with prompts", a
     providerId: "provider", modelId: "model", modelName: "Model"
   });
   expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/model"))).toBe(false);
+});
+
+it("resumes an idle agent and copies its attachment before sending the prompt", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "telegram-attachment-"));
+  const [{ config }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/config.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  config.instanceRoot = root;
+  await mkdir(path.join(root, "agent"), { recursive: true });
+  await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+    identityFingerprint: "test", sessionId: "session"
+  }));
+  let running = false;
+  const registry = {
+    get: () => running
+      ? { status: "running", containerId: "new-container", opencodeUrl: "http://opencode" }
+      : { status: "idle" },
+    getOpenCodePassword: () => "password"
+  };
+  const activity = new AgentActivityCoordinator();
+  const putTemporaryFile = vi.fn(async () => {
+    expect(running).toBe(true);
+    expect(activity.isProcessing("agent")).toBe(true);
+    return "/workspace/tmp/telegram-test/report.txt";
+  });
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/info")) return new Response("Not found", { status: 404 });
+    if (init?.method === "POST" && url.endsWith("/message")) {
+      expect(putTemporaryFile).toHaveBeenCalledOnce();
+      return new Response(JSON.stringify({ parts: [{ type: "text", text: "Done" }] }));
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const service = new AgentInteractionService(registry as never, {} as never, activity,
+    async () => { running = true; }, { putTemporaryFile } as never);
+  await expect(service.sendMessage("agent", "Read this", undefined, {
+    filename: "report.txt", content: Buffer.from("data")
+  })).resolves.toBe("Done");
+  expect(putTemporaryFile).toHaveBeenCalledWith("new-container", "report.txt", Buffer.from("data"));
+  const prompt = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/message"));
+  expect(JSON.parse(String(prompt?.[1]?.body)).parts[0].text).toBe(
+    'Read this\n\nTelegram attachment available in the agent container: "/workspace/tmp/telegram-test/report.txt"'
+  );
+  expect(activity.isProcessing("agent")).toBe(false);
+  fetchMock.mockClear();
+  putTemporaryFile.mockRejectedValueOnce(new Error("copy failed"));
+  await expect(service.sendMessage("agent", "", undefined, {
+    filename: "report.txt", content: Buffer.from("data")
+  })).rejects.toThrow("copy failed");
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(activity.isProcessing("agent")).toBe(false);
 });

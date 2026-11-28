@@ -2,6 +2,8 @@ import Docker from "dockerode";
 import fs from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
+import { randomUUID } from "node:crypto";
+import * as tar from "tar-stream";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
 import type { BindMount, ContainerRuntime, ContainerStatusUpdate, CreateContainerSpec } from "./container-runtime.js";
@@ -52,6 +54,46 @@ export class DockerRuntime implements ContainerRuntime {
   private imagePreparations = new Map<string, Promise<void>>();
   private networkPreparations = new Map<string, Promise<void>>();
   private orchestratorContainerIdPromise?: Promise<string | undefined>;
+
+  async putTemporaryFile(id: string, filename: string, content: Buffer): Promise<string> {
+    const safeName = filename.replace(/[\\/\x00-\x1f\x7f]/g, "_").slice(0, 120);
+    const name = !safeName || safeName === "." || safeName === ".." ? "attachment" : safeName;
+    const directory = `telegram-${randomUUID()}`;
+    const identity = await this.exec(id, "sh", ["-c", "id -u && id -g"], "/workspace");
+    const ids = identity.output.trim().split(/\s+/);
+    if (identity.exitCode !== 0 || ids.length !== 2 || !ids.every(value => /^\d+$/.test(value))) {
+      throw new Error("Could not determine the agent user and group IDs");
+    }
+    const uid = Number(ids[0]);
+    const gid = Number(ids[1]);
+    const temporaryPath = `/tmp/${directory}`;
+    const destination = `/workspace/tmp/${directory}`;
+    const archive = tar.pack();
+    archive.entry({ name: directory, type: "directory", mode: 0o700, uid, gid });
+    archive.entry({ name: `${directory}/${name}`, mode: 0o600, uid, gid }, content);
+    archive.finalize();
+    const stream = new PassThrough();
+    archive.on("error", error => stream.destroy(error));
+    archive.pipe(stream);
+    try {
+      await this.docker.getContainer(id).putArchive(stream, { path: "/tmp" });
+      const move = await this.exec(id, "sh", [
+        "-c",
+        'set -e; test ! -L /workspace/tmp; mkdir -p /workspace/tmp; test ! -e "$2"; test ! -L "$2"; mv -- "$1" "$2"',
+        "telegram-upload", temporaryPath, destination
+      ], "/workspace");
+      if (move.exitCode !== 0) throw new Error(`Could not move Telegram attachment into workspace: ${move.output}`);
+    } catch (error) {
+      try {
+        const cleanup = await this.exec(id, "rm", ["-rf", "--", temporaryPath], "/workspace");
+        if (cleanup.exitCode !== 0) throw new Error(cleanup.output);
+      } catch (cleanupError) {
+        logger.warn({ err: cleanupError, containerId: id }, "Could not remove temporary Telegram upload");
+      }
+      throw error;
+    }
+    return `${destination}/${name}`;
+  }
 
   async create(spec: CreateContainerSpec): Promise<string> {
     const network = spec.network ?? config.CONTAINER_NETWORK ?? "bridge";

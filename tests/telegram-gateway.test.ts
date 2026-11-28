@@ -42,7 +42,8 @@ function setup() {
       : id === "8" ? { id: "agent-8", displayName: "Other", status: "idle" } : undefined),
     update: vi.fn()
   };
-  const onMessage = vi.fn(async (_id: string, text: string) => `response: ${text}`);
+  const onMessage = vi.fn(async (_id: string, text: string, _draft?: { onText: (text: string) => void | Promise<void> },
+    _attachment?: { filename: string; content: Buffer }) => `response: ${text}`);
   const callbacks = {
     getPendingByThread: vi.fn(),
     submitAnswer: vi.fn(async () => {}),
@@ -936,6 +937,75 @@ describe("Telegram private topics", () => {
     });
     await gateway.handleUpdate(message(7, "", { voice: { file_id: "voice-id", mime_type: "audio/ogg", file_size: 4 } }));
     expect(onMessage.mock.calls[0]?.slice(0, 2)).toEqual(["agent-7", "spoken words"]);
+    expect(onMessage.mock.calls[0]?.[3]).toEqual({ filename: "audio.ogg", content: Buffer.from("data") });
+  });
+
+  it("forwards a document and its caption to the agent", async () => {
+    const { gateway, onMessage, fetchMock } = setup();
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/getFile")) return new Response(JSON.stringify({ ok: true, result: { file_path: "documents/a.pdf" } }));
+      if (url.includes("/file/bot")) return new Response(Buffer.from("pdf"));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 100 } }));
+    });
+    await gateway.handleUpdate(message(7, "", {
+      text: undefined, caption: "/analyze this", document: { file_id: "doc", file_name: "a.pdf" }
+    }));
+    expect(onMessage).toHaveBeenCalledWith("agent-7", "/analyze this", expect.any(Object), {
+      filename: "a.pdf", content: Buffer.from("pdf")
+    });
+  });
+
+  it("downloads the largest photo without requiring a caption", async () => {
+    const { gateway, onMessage, fetchMock } = setup();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/getFile")) {
+        expect(JSON.parse(String(init?.body))).toEqual({ file_id: "large" });
+        return new Response(JSON.stringify({ ok: true, result: { file_path: "photos/image.jpg" } }));
+      }
+      if (url.includes("/file/bot")) return new Response(Buffer.from("image"));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 100 } }));
+    });
+    await gateway.handleUpdate(message(7, "", { photo: [{ file_id: "small" }, { file_id: "large" }] }));
+    expect(onMessage.mock.calls[0]?.[3]).toEqual({ filename: "photo.jpg", content: Buffer.from("image") });
+  });
+
+  it("forwards audio even when transcription is not configured", async () => {
+    config.TRANSCRIPTION_API_KEY = undefined;
+    config.TRANSCRIPTION_API_BASE_URL = undefined;
+    const { gateway, onMessage, fetchMock } = setup();
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/getFile")) return new Response(JSON.stringify({ ok: true, result: { file_path: "voice/a.ogg" } }));
+      if (url.includes("/file/bot")) return new Response(Buffer.from("audio"));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 100 } }));
+    });
+    await gateway.handleUpdate(message(7, "", { voice: { file_id: "voice" } }));
+    expect(onMessage).toHaveBeenCalledWith("agent-7", "", expect.any(Object), {
+      filename: "audio.ogg", content: Buffer.from("audio")
+    });
+  });
+
+  it("rejects oversized downloads even when Telegram omits the size", async () => {
+    const { gateway, onMessage, fetchMock } = setup();
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/getFile")) return new Response(JSON.stringify({ ok: true, result: { file_path: "documents/a" } }));
+      if (url.includes("/file/bot")) return new Response(Buffer.alloc(20 * 1024 * 1024 + 1));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 100 } }));
+    });
+    await gateway.handleUpdate(message(7, "", { document: { file_id: "doc" } }));
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.body &&
+      JSON.parse(String(init.body)).text === "Telegram files cannot exceed 20 MB.")).toBe(true);
+  });
+
+  it("rejects file attachments to a pending question without answering it", async () => {
+    const { gateway, callbacks, onMessage, sent } = setup();
+    callbacks.getPendingByThread.mockReturnValue({ questionId: "q" });
+    await gateway.handleUpdate(message(7, "", {
+      reply_to_message: { message_id: 501 }, document: { file_id: "doc" }
+    }));
+    expect(callbacks.submitAnswer).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(sent()).toContainEqual(expect.objectContaining({ text: expect.stringContaining("not a file") }));
   });
 
   it("persists polling offsets per bot and keeps polling while a prompt is running", async () => {

@@ -9,6 +9,7 @@ import { AgentPermissionRegistry, type PendingAgentPermission } from "./permissi
 import { parseQuestionAnswers } from "./question-answers.js";
 import { legacyModelForSession, updateInstanceState, type InstanceState } from "../instance-state.js";
 import { AgentActivityCoordinator } from "./activity.js";
+import type { ContainerRuntime } from "../runtime/container-runtime.js";
 import {
   isOpenCodePermissionRequest,
   isOpenCodeQuestionRequest,
@@ -49,7 +50,8 @@ export class AgentInteractionService {
     private readonly registry: AgentRegistry,
     private readonly telegram: TelegramGateway,
     private readonly activity: AgentActivityCoordinator,
-    private readonly ensureRunning: (id: string) => Promise<void>
+    private readonly ensureRunning: (id: string) => Promise<void>,
+    private readonly runtime?: ContainerRuntime
   ) {}
 
   private stateFile(id: string): string {
@@ -478,7 +480,8 @@ export class AgentInteractionService {
   async sendMessage(
     id: string,
     text: string,
-    draft?: { onText: (text: string) => void | Promise<void> }
+    draft?: { onText: (text: string) => void | Promise<void> },
+    attachment?: { filename: string; content: Buffer }
   ): Promise<string> {
     this.activity.begin(id);
     try {
@@ -492,6 +495,11 @@ export class AgentInteractionService {
       }
       if (!instance?.containerId || !instance.opencodeUrl || instance.status !== "running") {
         throw new Error("Agent is not running");
+      }
+      if (attachment) {
+        if (!this.runtime) throw new Error("Container file transfer is not configured");
+        const filePath = await this.runtime.putTemporaryFile(instance.containerId, attachment.filename, attachment.content);
+        text = [text, `Telegram attachment available in the agent container: ${JSON.stringify(filePath)}`].filter(Boolean).join("\n\n");
       }
       const statePath = this.stateFile(id);
       const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
