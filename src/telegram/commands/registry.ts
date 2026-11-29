@@ -1,17 +1,11 @@
-export interface TelegramCommandContext {
-  dispatch(topicId: string | undefined, text: string): Promise<void>;
-  showHelp(topicId: string | undefined): Promise<void>;
-}
+import type { TelegramCommandContext, TelegramCommandInput } from "./context.js";
 
 export interface TelegramCommand {
   name: string;
   aliases: string[];
   description: string;
-  handler: (
-    context: TelegramCommandContext,
-    topicId: string | undefined,
-    text: string
-  ) => Promise<void>;
+  legacy?: boolean;
+  handler: (context: TelegramCommandContext, input: TelegramCommandInput) => Promise<void>;
 }
 
 function command(name: string, aliases: string[], description: string): TelegramCommand {
@@ -19,7 +13,8 @@ function command(name: string, aliases: string[], description: string): Telegram
     name,
     aliases,
     description,
-    handler: (context, topicId, text) => context.dispatch(topicId, text)
+    legacy: true,
+    handler: (context, input) => context.dispatch(name, input)
   };
 }
 
@@ -42,7 +37,7 @@ export const TELEGRAM_COMMANDS: TelegramCommand[] = [
     name: "help",
     aliases: [],
     description: "Show available commands",
-    handler: (context, topicId) => context.showHelp(topicId)
+    handler: (context, input) => context.showHelp(input.topicId)
   }
 ];
 

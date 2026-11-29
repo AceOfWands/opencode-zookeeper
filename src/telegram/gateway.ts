@@ -4,11 +4,8 @@ import { logger } from "../logger.js";
 import type { AgentRegistry } from "../agents/registry.js";
 import type { AgentInstance } from "../types.js";
 import type { IdentityCatalog } from "../identity/catalog.js";
-import type { PendingAgentQuestion } from "../agents/questions.js";
-import type { PendingAgentPermission } from "../agents/permissions.js";
 import type {
-  OpenCodeOAuthAuthorization, OpenCodePermissionReply, OpenCodePermissionRequest,
-  OpenCodeProvider, OpenCodeQuestionRequest
+  OpenCodePermissionReply, OpenCodePermissionRequest, OpenCodeQuestionRequest
 } from "../opencode/client.js";
 import { AudioTranscriber } from "./audio-transcriber.js";
 import {
@@ -18,6 +15,7 @@ import {
   TELEGRAM_MESSAGE_MAX_LENGTH
 } from "./markdown.js";
 import { findTelegramCommand, formatTelegramHelp, getTelegramCommandDescriptions } from "./commands/registry.js";
+import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./commands/context.js";
 import { createTelegramCallbackRouter } from "./callbacks/register.js";
 import type { CallbackRouter } from "./callbacks/router.js";
 import { ExpiringCache } from "./state/expiring-cache.js";
@@ -76,30 +74,6 @@ interface CachedModelList {
   searchQuery?: string;
 }
 
-interface InteractionCallbacks {
-  getPendingByThread: (topicId: string, messageId: string) => PendingAgentQuestion | undefined;
-  submitAnswer: (question: PendingAgentQuestion, userId: string, text: string) => Promise<void>;
-  getPendingPermissionByThread: (topicId: string, messageId: string) => PendingAgentPermission | undefined;
-  submitPermissionReply: (permission: PendingAgentPermission, userId: string, reply: OpenCodePermissionReply) => Promise<void>;
-  listProviderAuth: (instanceId: string) => Promise<{ providers: OpenCodeProvider[]; connected: string[]; oauthProviders: string[] }>;
-  listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
-  setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
-  selectSession: (instanceId: string, sessionId: string) => Promise<{ id: string; title?: string }>;
-  deleteSession: (instanceId: string, sessionId: string) => Promise<{ id: string; title?: string } | undefined>;
-  listSessions: (instanceId: string, limit?: number, cursor?: string, search?: string) => Promise<{
-    data?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
-    items?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
-    sessions?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
-    cursor?: { next?: string; previous?: string };
-  }>;
-  createNewSession: (instanceId: string, oldSessionTitle?: string) => Promise<{ id: string; title?: string }>;
-  getCurrentModel: (instanceId: string) => Promise<{ providerId: string; modelId: string; modelName?: string } | undefined>;
-  authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
-  completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
-  restartAgent: (instanceId: string) => Promise<void>;
-  isProcessingInteraction: (instanceId: string) => boolean;
-}
-
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const MAX_MESSAGE_LENGTH = TELEGRAM_MESSAGE_MAX_LENGTH;
 
@@ -138,6 +112,7 @@ export class TelegramGateway {
   }>(100, 5 * 60 * 1000);
   private readonly modelCache = new ExpiringCache<string, CachedModelList>(100, 5 * 60 * 1000);
   private readonly callbackRouter: CallbackRouter<[TelegramCallbackQuery, string]>;
+  private readonly commandContext: TelegramCommandContext;
   private newSessionWizard?: { instanceId: string; topicId: string };
   private creationWizard?: {
     step: "identity" | "name" | "confirm";
@@ -159,6 +134,22 @@ export class TelegramGateway {
     private readonly callbacks: InteractionCallbacks,
     private readonly onDraftStopped?: (instanceId: string) => Promise<void>
   ) {
+    this.commandContext = {
+      send: async (topicId, text, replyTo) => { await this.send(topicId, text, replyTo); },
+      sendWithKeyboard: (topicId, text, keyboard, replyTo) => this.sendWithKeyboard(topicId, text, keyboard, replyTo),
+      api: (method, payload) => this.api(method, payload),
+      requireAgent: async topicId => {
+        const instance = topicId ? this.registry.getByTopic(topicId) : undefined;
+        if (!instance) await this.send(topicId, "Use this command in an agent topic.");
+        return instance;
+      },
+      registry: this.registry,
+      catalog: this.catalog,
+      callbacks: this.callbacks,
+      createAgent: (identityId, displayName) => this.createAgent(identityId, displayName),
+      dispatch: (command, input) => this.executeCommand(command, input),
+      showHelp: async topicId => { await this.send(topicId, `Available commands:\n${formatTelegramHelp()}`); }
+    };
     if (config.TRANSCRIPTION_API_KEY && config.TRANSCRIPTION_API_BASE_URL) {
       this.audioTranscriber = new AudioTranscriber(config.TRANSCRIPTION_API_BASE_URL, config.TRANSCRIPTION_API_KEY, config.TRANSCRIPTION_MODEL);
     }
@@ -858,24 +849,18 @@ export class TelegramGateway {
   }
 
   private async handleCommand(topicId: string | undefined, text: string): Promise<void> {
-    const commandToken = text.trim().split(/\s+/)[0] ?? "";
+    const [commandToken = "", ...args] = text.trim().split(/\s+/);
     const commandName = commandToken.split("@")[0]?.replace(/^\//, "") ?? "";
     const registeredCommand = findTelegramCommand(commandName);
     if (!registeredCommand) {
       await this.send(topicId, "Unknown command.");
       return;
     }
-    await registeredCommand.handler({
-      dispatch: (targetTopicId, commandText) => this.executeCommand(targetTopicId, commandText),
-      showHelp: async targetTopicId => {
-        await this.send(targetTopicId, `Available commands:\n${formatTelegramHelp()}`);
-      }
-    }, topicId, text);
+    await registeredCommand.handler(this.commandContext, { topicId, args, text });
   }
 
-  private async executeCommand(topicId: string | undefined, text: string): Promise<void> {
-    const [commandWithBot, ...args] = text.trim().split(/\s+/);
-    const command = commandWithBot?.split("@")[0];
+  private async executeCommand(name: string, { topicId, args }: TelegramCommandInput): Promise<void> {
+    const command = `/${name}`;
     if (command === "/start") {
       await this.showMainMenu(topicId);
     } else if (command === "/create" || command === "/cancel") {
