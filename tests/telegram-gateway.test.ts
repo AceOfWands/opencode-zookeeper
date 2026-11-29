@@ -931,9 +931,9 @@ describe("Telegram private topics", () => {
     await gateway.handleUpdate(message(7, "/models") as never);
 
     const initialCall = sent().find(payload => payload.text?.startsWith("Available models"));
-    expect(initialCall?.reply_markup.inline_keyboard).toContainEqual([
-      { text: "Set Model 1", callback_data: "ams:0:0" }
-    ]);
+    const firstModelCallback = initialCall?.reply_markup.inline_keyboard
+      .find(row => row[0]?.text === "Set Model 1")?.[0]?.callback_data;
+    expect(firstModelCallback).toMatch(/^ams:[\da-f-]{36}$/);
     expect(initialCall?.reply_markup.inline_keyboard).toContainEqual([
       { text: "Load next page", callback_data: "amodel:1" }
     ]);
@@ -957,6 +957,21 @@ describe("Telegram private topics", () => {
       message_thread_id: 7,
       text: expect.stringContaining("Available models (page 2):\nprovider/model-11 - Model 11\nprovider/model-12 - Model 12")
     }));
+
+    await gateway.handleUpdate({
+      update_id: 3,
+      callback_query: {
+        id: "models-set-first-page",
+        from: { id: 123, is_bot: false },
+        message: {
+          message_id: 500,
+          message_thread_id: 7,
+          chat: { id: 123, type: "private" }
+        },
+        data: firstModelCallback
+      }
+    } as never);
+    expect(callbacks.setModel).toHaveBeenCalledWith("agent-7", "provider", "model-1");
   });
 
   it("sets a model through the inline model button", async () => {
@@ -965,6 +980,8 @@ describe("Telegram private topics", () => {
       { providerId: "github-copilot", providerName: "GitHub Copilot", modelId: "gpt-4o", modelName: "GPT-4o" }
     ]);
     await gateway.handleUpdate(message(7, "/models") as never);
+    const initialCall = sent().find(payload => payload.text?.startsWith("Available models"));
+    const modelCallback = initialCall?.reply_markup.inline_keyboard[0]?.[0]?.callback_data;
 
     await gateway.handleUpdate({
       update_id: 2,
@@ -976,7 +993,7 @@ describe("Telegram private topics", () => {
           message_thread_id: 7,
           chat: { id: 123, type: "private" }
         },
-        data: "ams:0:0"
+        data: modelCallback
       }
     } as never);
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ExpiringCache } from "./expiring-cache.js";
 import { filterList, paginate } from "../ui/list.js";
 import { inlineButton } from "../ui/keyboard.js";
@@ -16,9 +17,16 @@ interface CachedModelList {
   searchQuery?: string;
 }
 
+interface ModelSelection {
+  topicId: string;
+  instanceId: string;
+  model: TelegramModel;
+}
+
 export class ModelBrowser {
   private readonly pageSize = 10;
   private readonly cache = new ExpiringCache<string, CachedModelList>(100, 5 * 60 * 1000);
+  private readonly selections = new ExpiringCache<string, ModelSelection>(1000, 5 * 60 * 1000);
 
   getModels(topicId: string, instanceId: string): TelegramModel[] | undefined {
     const cached = this.cache.get(topicId);
@@ -36,22 +44,18 @@ export class ModelBrowser {
     this.cache.set(topicId, { instanceId, models, searchQuery });
   }
 
-  getVisibleModel(
-    models: TelegramModel[],
-    page: number,
-    localIndex: number,
-    searchQuery?: string
-  ): TelegramModel | undefined {
-    const visibleModels = filterList(models, searchQuery?.trim().toLowerCase(), model => [
-      model.providerId, model.providerName, model.modelId, model.modelName
-    ]);
-    return visibleModels[page * this.pageSize + localIndex];
+  getSelection(selectionId: string, topicId: string, instanceId: string): TelegramModel | undefined {
+    const selection = this.selections.get(selectionId);
+    if (!selection || selection.topicId !== topicId || selection.instanceId !== instanceId) return undefined;
+    return selection.model;
   }
 
   formatPage(
     models: TelegramModel[],
     page: number,
-    searchQuery?: string
+    searchQuery: string | undefined,
+    topicId: string,
+    instanceId: string
   ): { text: string; keyboard: InlineKeyboard } {
     const normalizedQuery = searchQuery?.trim().toLowerCase();
     const visibleModels = filterList(models, normalizedQuery, model => [
@@ -67,12 +71,18 @@ export class ModelBrowser {
       : normalizedQuery
         ? `No models match "${searchQuery?.trim()}".`
         : "No models are available.";
-    const keyboard: InlineKeyboard = pageModels.map((model, index) => [
-      inlineButton(`Set ${model.modelName}`, `ams:${page}:${index}`)
+    const keyboard: InlineKeyboard = pageModels.map(model => [
+      inlineButton(`Set ${model.modelName}`, this.createSelection(model, topicId, instanceId))
     ]);
     if (start + pageModels.length < visibleModels.length) {
       keyboard.push([inlineButton("Load next page", `amodel:${page + 1}`)]);
     }
     return { text, keyboard };
+  }
+
+  private createSelection(model: TelegramModel, topicId: string, instanceId: string): string {
+    const selectionId = randomUUID();
+    this.selections.set(selectionId, { topicId, instanceId, model });
+    return `ams:${selectionId}`;
   }
 }

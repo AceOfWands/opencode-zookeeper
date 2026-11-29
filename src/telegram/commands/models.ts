@@ -21,11 +21,12 @@ type ModelCallbackContext = Pick<TelegramCommandContext, "send" | "sendWithKeybo
 async function showPage(
   context: Pick<ModelCommandContext, "send" | "sendWithKeyboard" | "modelBrowser">,
   topicId: string,
+  instanceId: string,
   models: TelegramModel[],
   page: number,
   searchQuery?: string
 ): Promise<void> {
-  const result = context.modelBrowser.formatPage(models, page, searchQuery);
+  const result = context.modelBrowser.formatPage(models, page, searchQuery, topicId, instanceId);
   if (result.keyboard.length) {
     await context.sendWithKeyboard(topicId, result.text, result.keyboard);
   } else {
@@ -86,7 +87,7 @@ export async function models(
   const cached = context.modelBrowser.getModels(topicId, instance.id);
   const available = cached ?? await context.callbacks.listModels(instance.id);
   context.modelBrowser.set(topicId, instance.id, available, searchQuery || undefined);
-  await showPage(context, topicId, available, 0, searchQuery || undefined);
+  await showPage(context, topicId, instance.id, available, 0, searchQuery || undefined);
 }
 
 export async function handleModelSetCallback(
@@ -94,10 +95,10 @@ export async function handleModelSetCallback(
   callback: ModelCallback,
   topicId: string
 ): Promise<void> {
-  const parts = callback.data?.split(":") ?? [];
-  const page = Number(parts[1]);
-  const localIndex = Number(parts[2]);
-  if (!Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(localIndex) || localIndex < 0) {
+  const selectionId = callback.data?.startsWith("ams:")
+    ? callback.data.slice("ams:".length)
+    : "";
+  if (!selectionId || selectionId.includes(":")) {
     await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid model selection.", show_alert: true });
     return;
   }
@@ -106,15 +107,9 @@ export async function handleModelSetCallback(
     await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This agent topic is no longer available.", show_alert: true });
     return;
   }
-  const available = context.modelBrowser.getModels(topicId, instance.id);
-  if (!available) {
-    await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The model list expired. Run /models again.", show_alert: true });
-    return;
-  }
-  const searchQuery = context.modelBrowser.getSearchQuery(topicId, instance.id);
-  const model = context.modelBrowser.getVisibleModel(available, page, localIndex, searchQuery);
+  const model = context.modelBrowser.getSelection(selectionId, topicId, instance.id);
   if (!model) {
-    await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The selected model is no longer available.", show_alert: true });
+    await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The model list expired. Run /models again.", show_alert: true });
     return;
   }
   await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Setting model..." });
@@ -147,7 +142,7 @@ export async function handleModelsPageCallback(
   const available = cached ?? await context.callbacks.listModels(instance.id);
   const searchQuery = context.modelBrowser.getSearchQuery(topicId, instance.id);
   if (!cached) context.modelBrowser.set(topicId, instance.id, available, searchQuery);
-  await showPage(context, topicId, available, page, searchQuery);
+  await showPage(context, topicId, instance.id, available, page, searchQuery);
 }
 
 export const currentModelCommand: TelegramCommand = {

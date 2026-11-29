@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CallbackRouter } from "../src/telegram/callbacks/router.js";
 import { ExpiringCache } from "../src/telegram/state/expiring-cache.js";
 import { filterList, paginate } from "../src/telegram/ui/list.js";
+import type { InlineKeyboard } from "../src/telegram/ui/keyboard.js";
 import { agentCreate, cancel, create, identities, newSession, reboot, status } from "../src/telegram/commands/agent.js";
 import {
   currentModel, handleModelSetCallback, handleModelsPageCallback, models
@@ -206,7 +207,7 @@ describe("Telegram reusable modules", () => {
         const browser = new ModelBrowser();
         const ctx = {
           send: vi.fn(async (_topicId: string | undefined, _text: string) => {}),
-          sendWithKeyboard: vi.fn(async (_topicId: string, _text: string, _keyboard: unknown) => 1),
+          sendWithKeyboard: vi.fn(async (_topicId: string, _text: string, _keyboard: InlineKeyboard) => 1),
           api: vi.fn(async (_method: string, _payload: object) => ({})),
           requireAgent: vi.fn(async () => instance),
           registry: { getByTopic: vi.fn((topicId: string) => topicId === "7" ? instance : undefined) },
@@ -227,7 +228,7 @@ describe("Telegram reusable modules", () => {
         expect(browser.getSearchQuery("7", "agent-1")).toBe("Model 11");
         expect(browser.getModels("7", "agent-2")).toBeUndefined();
         expect(browser.getSearchQuery("7", "agent-2")).toBeUndefined();
-        expect(browser.formatPage(available, 0, "MODEL 11").text)
+        expect(browser.formatPage(available, 0, "MODEL 11", "7", "agent-1").text)
           .toBe('Models matching "MODEL 11" (page 1):\nprovider/model-11 - Model 11');
       });
 
@@ -237,7 +238,7 @@ describe("Telegram reusable modules", () => {
         expect(ctx.callbacks.listModels).toHaveBeenCalledWith("agent-1");
         expect(ctx.sendWithKeyboard).toHaveBeenCalledWith(
           "7", 'Models matching "Model 11" (page 1):\nprovider/model-11 - Model 11',
-          [[{ text: "Set Model 11", callback_data: "ams:0:0" }]]
+          [[{ text: "Set Model 11", callback_data: expect.stringMatching(/^ams:[\da-f-]{36}$/) }]]
         );
         await models(ctx, { topicId: "7", args: ["set", "provider/", "model"], text: "/models set provider/ model" });
         expect(ctx.callbacks.setModel).toHaveBeenCalledWith("agent-1", "provider", "model");
@@ -262,18 +263,37 @@ describe("Telegram reusable modules", () => {
         expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
           callback_query_id: "invalid", text: "Invalid model selection.", show_alert: true
         });
-        await handleModelSetCallback(ctx, { id: "expired", data: "ams:0:0" }, "7");
+        await handleModelSetCallback(ctx, {
+          id: "expired", data: "ams:00000000-0000-4000-8000-000000000000"
+        }, "7");
         expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
           callback_query_id: "expired", text: "The model list expired. Run /models again.", show_alert: true
         });
         ctx.modelBrowser.set("7", "agent-1", available, "Model 11");
-        await handleModelSetCallback(ctx, { id: "set", data: "ams:0:0" }, "7");
+        const selectionId = ctx.modelBrowser.formatPage(available, 0, "Model 11", "7", "agent-1")
+          .keyboard[0]?.[0]?.callback_data;
+        await handleModelSetCallback(ctx, { id: "set", data: selectionId }, "7");
         expect(ctx.callbacks.setModel).toHaveBeenCalledWith("agent-1", "provider", "model-11");
         expect(ctx.send).toHaveBeenLastCalledWith("7", "Model set to provider/model-11 - Model 11.");
-        await handleModelSetCallback(ctx, { id: "stale", data: "ams:2:0" }, "7");
+        await handleModelSetCallback(ctx, {
+          id: "stale", data: "ams:11111111-1111-4111-8111-111111111111"
+        }, "7");
         expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
-          callback_query_id: "stale", text: "The selected model is no longer available.", show_alert: true
+          callback_query_id: "stale", text: "The model list expired. Run /models again.", show_alert: true
         });
+      });
+
+      it("selects the exact model represented by an older page button", async () => {
+        const ctx = modelContext();
+        await models(ctx, { topicId: "7", args: [], text: "/models" });
+        const firstPageKeyboard = ctx.sendWithKeyboard.mock.calls[0]?.[2];
+        const firstModelCallback = firstPageKeyboard?.[0]?.[0]?.callback_data;
+
+        await handleModelsPageCallback(ctx, { id: "next", data: "amodel:1" }, "7");
+        ctx.modelBrowser.set("7", "agent-1", [...available].reverse());
+        await handleModelSetCallback(ctx, { id: "first-page-model", data: firstModelCallback }, "7");
+
+        expect(ctx.callbacks.setModel).toHaveBeenCalledWith("agent-1", "provider", "model-1");
       });
 
       it("loads model pages, uses cached filtering and reports invalid pages", async () => {
