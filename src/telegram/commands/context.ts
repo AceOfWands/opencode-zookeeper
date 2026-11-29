@@ -7,6 +7,7 @@ import type { AgentInstance } from "../../types.js";
 import type { InlineKeyboard } from "../ui/keyboard.js";
 import type { CreationWizard } from "../state/creation-wizard.js";
 import type { NewSessionWizard } from "../state/new-session-wizard.js";
+import type { SessionGuard } from "../state/session-guard.js";
 
 export interface InteractionCallbacks {
   getPendingByThread: (topicId: string, messageId: string) => PendingAgentQuestion | undefined;
@@ -49,6 +50,7 @@ export interface TelegramCommandContext {
   createAgent(identityId: string, displayName: string): Promise<AgentInstance>;
   creationWizard: Pick<CreationWizard, "start" | "cancel">;
   newSessionWizard: Pick<NewSessionWizard, "start">;
+  sessionGuard: SessionGuard;
   dispatch(command: string, input: TelegramCommandInput): Promise<void>;
   formatHelp(): string;
 }

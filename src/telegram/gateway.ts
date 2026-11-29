@@ -22,6 +22,7 @@ import type { CallbackRouter } from "./callbacks/router.js";
 import { ExpiringCache } from "./state/expiring-cache.js";
 import { CreationWizard } from "./state/creation-wizard.js";
 import { NewSessionWizard, SESSION_SWITCH_BLOCKED_MESSAGE } from "./state/new-session-wizard.js";
+import { SessionGuard } from "./state/session-guard.js";
 import { filterList, paginate } from "./ui/list.js";
 import { inlineButton } from "./ui/keyboard.js";
 import type { InlineKeyboard } from "./ui/keyboard.js";
@@ -89,8 +90,7 @@ export class TelegramGateway {
   private readonly audioTranscriber?: AudioTranscriber;
   private controller?: AbortController;
   private polling?: Promise<void>;
-  private readonly promptQueues = new Map<string, Promise<void>>();
-  private readonly pendingInteractionIds = new Map<string, Set<string>>();
+  private readonly sessionGuard = new SessionGuard();
   private nextInlineWidgetId = 1;
   private nextDraftId = 1;
   private draftQueues = new Map<string, Promise<void>>();
@@ -103,7 +103,6 @@ export class TelegramGateway {
   private readonly permissionWidgets = new Map<number, OpenCodePermissionRequest>();
   private readonly modelPageSize = 10;
   private readonly sessionPageSize = 10;
-  private readonly deletingSessions = new Set<string>();
   private readonly sessionCache = new ExpiringCache<string, {
     instanceId: string;
     sessions: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
@@ -146,7 +145,7 @@ export class TelegramGateway {
     this.newSessionWizard = new NewSessionWizard({
       ...transport,
       callbacks: this.callbacks,
-      isSessionSwitchBlocked: topicId => this.isSessionSwitchBlocked(topicId)
+      sessionGuard: this.sessionGuard
     });
     this.commandContext = {
       ...transport,
@@ -161,6 +160,7 @@ export class TelegramGateway {
       createAgent: (identityId, displayName) => this.createAgent(identityId, displayName),
       creationWizard: this.creationWizard,
       newSessionWizard: this.newSessionWizard,
+      sessionGuard: this.sessionGuard,
       dispatch: (command, input) => this.executeCommand(command, input),
       formatHelp: formatTelegramHelp
     };
@@ -459,23 +459,6 @@ export class TelegramGateway {
     await this.api("sendDocument", form);
   }
 
-  private beginPendingInteraction(topicId: string, interactionId: string): void {
-    const ids = this.pendingInteractionIds.get(topicId) ?? new Set<string>();
-    ids.add(interactionId);
-    this.pendingInteractionIds.set(topicId, ids);
-  }
-
-  private endPendingInteraction(topicId: string, interactionId: string): void {
-    const ids = this.pendingInteractionIds.get(topicId);
-    if (!ids) return;
-    ids.delete(interactionId);
-    if (ids.size === 0) this.pendingInteractionIds.delete(topicId);
-  }
-
-  private isSessionSwitchBlocked(topicId: string): boolean {
-    return this.promptQueues.has(topicId) || this.deletingSessions.has(topicId) || (this.pendingInteractionIds.get(topicId)?.size ?? 0) > 0;
-  }
-
   private async rejectSessionSwitch(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
     await this.api("answerCallbackQuery", {
       callback_query_id: callback.id,
@@ -486,7 +469,7 @@ export class TelegramGateway {
 
   async postQuestion(topicId: string, displayName: string, request: OpenCodeQuestionRequest): Promise<string> {
     const pendingId = `question:${request.id}`;
-    this.beginPendingInteraction(topicId, pendingId);
+    this.sessionGuard.beginInteraction(topicId, pendingId);
     try {
     const lines = [`${displayName} needs your input. Reply to the final message to continue.`, ""];
     request.questions.forEach((question, index) => {
@@ -532,14 +515,14 @@ export class TelegramGateway {
     const messageId = await this.sendWithKeyboard(topicId, text, keyboard);
     return String(messageId);
     } catch (error) {
-      this.endPendingInteraction(topicId, pendingId);
+      this.sessionGuard.endInteraction(topicId, pendingId);
       throw error;
     }
   }
 
   async postPermission(topicId: string, displayName: string, request: OpenCodePermissionRequest): Promise<string> {
     const pendingId = `permission:${request.id}`;
-    this.beginPendingInteraction(topicId, pendingId);
+    this.sessionGuard.beginInteraction(topicId, pendingId);
     try {
     const lines = [
       `## **${displayName} needs permission**`,
@@ -582,7 +565,7 @@ export class TelegramGateway {
     );
     return String(messageId);
     } catch (error) {
-      this.endPendingInteraction(topicId, pendingId);
+      this.sessionGuard.endInteraction(topicId, pendingId);
       throw error;
     }
   }
@@ -689,13 +672,13 @@ export class TelegramGateway {
         input = [text, transcript].filter(Boolean).join("\n\n");
       }
       if (!input && !file) return;
-      if (this.deletingSessions.has(topicId)) {
+      if (this.sessionGuard.isDeleting(topicId)) {
         await this.send(topicId, "A session deletion is in progress. Please try again shortly.");
         return;
       }
       if (question) {
         await this.callbacks.submitAnswer(question, String(message.from.id), input);
-        this.endPendingInteraction(topicId, `question:${question.questionId}`);
+        this.sessionGuard.endInteraction(topicId, `question:${question.questionId}`);
         for (const [widgetId, widget] of this.questionWidgets) {
           if (widget.request.id === question.questionId) {
             this.questionWidgets.delete(widgetId);
@@ -718,7 +701,7 @@ export class TelegramGateway {
           return;
         }
         await this.callbacks.submitPermissionReply(permission, String(message.from.id), reply);
-        this.endPendingInteraction(topicId, `permission:${permission.permissionId}`);
+        this.sessionGuard.endInteraction(topicId, `permission:${permission.permissionId}`);
         for (const [widgetId, request] of this.permissionWidgets) {
           if (request.id === permission.permissionId) this.permissionWidgets.delete(widgetId);
         }
@@ -738,8 +721,7 @@ export class TelegramGateway {
         }
         return;
       }
-      const previous = this.promptQueues.get(topicId) ?? Promise.resolve();
-      const operation = previous.catch(() => undefined).then(async () => {
+      await this.sessionGuard.enqueuePrompt(topicId, async () => {
         let attachment: { filename: string; content: Buffer } | undefined;
         if (file) {
           const content = await this.downloadFile(file);
@@ -793,9 +775,6 @@ export class TelegramGateway {
           this.draftTargets.delete(draftId);
         }
       });
-      this.promptQueues.set(topicId, operation);
-      try { await operation; }
-      finally { if (this.promptQueues.get(topicId) === operation) this.promptQueues.delete(topicId); }
     } catch (error) {
       logger.error({ err: error, topicId, updateId: update.update_id }, "Telegram message handling failed");
       const explanation = error instanceof Error && error.message === "Telegram file exceeds the 20 MB download limit"
@@ -1114,7 +1093,7 @@ export class TelegramGateway {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The selected session is no longer available.", show_alert: true });
       return;
     }
-    if (this.isSessionSwitchBlocked(topicId)) {
+    if (this.sessionGuard.isSwitchBlocked(topicId)) {
       await this.rejectSessionSwitch(callback, topicId);
       return;
     }
@@ -1146,11 +1125,11 @@ export class TelegramGateway {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This session is no longer available.", show_alert: true });
       return;
     }
-    if (this.isSessionSwitchBlocked(topicId) || this.callbacks.isProcessingInteraction(instance.id)) {
+    if (this.sessionGuard.isSwitchBlocked(topicId) || this.callbacks.isProcessingInteraction(instance.id)) {
       await this.rejectSessionSwitch(callback, topicId);
       return;
     }
-    this.deletingSessions.add(topicId);
+    this.sessionGuard.beginDelete(topicId);
     try {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Deleting session..." });
       const replacement = await this.callbacks.deleteSession(instance.id, session.id);
@@ -1164,7 +1143,7 @@ export class TelegramGateway {
       logger.error({ err: error, topicId, instanceId: instance.id, sessionId: session.id }, "Delete OpenCode session failed");
       await this.send(topicId, "Could not delete that session. If it was active, a replacement may already have been selected. Check the orchestrator logs.");
     } finally {
-      this.deletingSessions.delete(topicId);
+      this.sessionGuard.endDelete(topicId);
     }
   }
 
@@ -1240,7 +1219,7 @@ export class TelegramGateway {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting answer..." });
       try {
         await this.callbacks.submitAnswer(pending, String(callback.from.id), option.label);
-        this.endPendingInteraction(topicId, `question:${pending.questionId}`);
+        this.sessionGuard.endInteraction(topicId, `question:${pending.questionId}`);
         this.questionWidgets.delete(widgetId);
         await this.send(topicId, "Answer sent. The agent is continuing.", messageId);
       } catch (error) {
@@ -1295,7 +1274,7 @@ export class TelegramGateway {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting answers..." });
       try {
         await this.callbacks.submitAnswer(pending, String(callback.from.id), answers.join("\n"));
-        this.endPendingInteraction(topicId, `question:${pending.questionId}`);
+        this.sessionGuard.endInteraction(topicId, `question:${pending.questionId}`);
         this.questionWidgets.delete(widgetId);
         await this.send(topicId, "Answers sent. The agent is continuing.", messageId);
       } catch (error) {
@@ -1332,7 +1311,7 @@ export class TelegramGateway {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Submitting decision..." });
       try {
         await this.callbacks.submitPermissionReply(pending, String(callback.from.id), reply);
-        this.endPendingInteraction(topicId, `permission:${pending.permissionId}`);
+        this.sessionGuard.endInteraction(topicId, `permission:${pending.permissionId}`);
         this.permissionWidgets.delete(widgetId);
         const confirmation = reply === "reject"
           ? "Permission denied."

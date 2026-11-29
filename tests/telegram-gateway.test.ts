@@ -610,6 +610,40 @@ describe("Telegram private topics", () => {
       expect(sent().at(-1).text).toContain("Auth next");
   });
 
+  it("blocks messages and session switches only during deletion and releases the guard on failure", async () => {
+    const { gateway, callbacks, onMessage, sent } = setup();
+    callbacks.listSessions.mockResolvedValue({ data: [{ id: "session-a", title: "Session" }] });
+    await gateway.handleUpdate(message(7, "/delete_session"));
+    const data = sent().at(-1).reply_markup.inline_keyboard[0][0].callback_data as string;
+    let failDeletion!: (error: Error) => void;
+    callbacks.deleteSession.mockImplementationOnce(() => new Promise((_resolve, reject) => { failDeletion = reject; }));
+    const click = (id: string) => gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id, from: { id: 123, is_bot: false },
+        message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } }, data
+      }
+    });
+    const deletion = click("delete");
+    await vi.waitFor(() => expect(callbacks.deleteSession).toHaveBeenCalledOnce());
+    await gateway.handleUpdate(message(7, "during deletion"));
+    await gateway.handleUpdate(message(7, "/new_session"));
+    await click("second-delete");
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(sent()).toContainEqual(expect.objectContaining({
+      message_thread_id: 7, text: "A session deletion is in progress. Please try again shortly."
+    }));
+    expect(sent()).toContainEqual(expect.objectContaining({
+      callback_query_id: "second-delete",
+      text: "Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.",
+      show_alert: true
+    }));
+    failDeletion(new Error("failure"));
+    await deletion;
+    await gateway.handleUpdate(message(7, "after deletion"));
+    expect(onMessage).toHaveBeenCalledWith("agent-7", "after deletion", expect.any(Object), undefined);
+  });
+
   it("blocks session switching while a prompt turn or queued message is active", async () => {
     const { gateway, callbacks, onMessage, sent } = setup();
     let finish!: (value: string) => void;

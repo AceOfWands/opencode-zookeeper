@@ -6,6 +6,7 @@ import { agentCreate, cancel, create, identities, model, newSession, reboot, sta
 import { help } from "../src/telegram/commands/help.js";
 import { CreationWizard } from "../src/telegram/state/creation-wizard.js";
 import { NewSessionWizard, SESSION_SWITCH_BLOCKED_MESSAGE } from "../src/telegram/state/new-session-wizard.js";
+import { SessionGuard } from "../src/telegram/state/session-guard.js";
 import type { AgentInstance } from "../src/types.js";
 
 describe("Telegram reusable modules", () => {
@@ -168,6 +169,56 @@ describe("Telegram reusable modules", () => {
     expect(cache.get("topic-1")).toBeUndefined();
   });
 
+  describe("Telegram session guard", () => {
+    it("tracks deletions and multiple pending interactions independently by topic", () => {
+      const guard = new SessionGuard();
+      guard.beginInteraction("7", "question:q");
+      guard.beginInteraction("7", "permission:p");
+      guard.beginDelete("7");
+      expect(guard.isDeleting("7")).toBe(true);
+      expect(guard.isSwitchBlocked("7")).toBe(true);
+      expect(guard.isSwitchBlocked("8")).toBe(false);
+      guard.endInteraction("7", "question:q");
+      guard.endDelete("7");
+      expect(guard.isDeleting("7")).toBe(false);
+      expect(guard.isSwitchBlocked("7")).toBe(true);
+      guard.endInteraction("7", "permission:p");
+      expect(guard.isSwitchBlocked("7")).toBe(false);
+    });
+
+    it("keeps a topic blocked until its last queued prompt finishes", async () => {
+      const guard = new SessionGuard();
+      let finishFirst!: () => void;
+      let finishSecond!: () => void;
+      const first = guard.enqueuePrompt("7", () => new Promise<void>(resolve => { finishFirst = resolve; }));
+      const secondRun = vi.fn(() => new Promise<void>(resolve => { finishSecond = resolve; }));
+      const second = guard.enqueuePrompt("7", secondRun);
+      expect(guard.isSwitchBlocked("7")).toBe(true);
+      expect(guard.isSwitchBlocked("8")).toBe(false);
+      await vi.waitFor(() => expect(finishFirst).toBeTypeOf("function"));
+      expect(secondRun).not.toHaveBeenCalled();
+      finishFirst();
+      await first;
+      await vi.waitFor(() => expect(secondRun).toHaveBeenCalledOnce());
+      expect(guard.isSwitchBlocked("7")).toBe(true);
+      finishSecond();
+      await second;
+      expect(guard.isSwitchBlocked("7")).toBe(false);
+    });
+
+    it("propagates a prompt failure and still runs the next queued prompt", async () => {
+      const guard = new SessionGuard();
+      const error = new Error("prompt failed");
+      const first = guard.enqueuePrompt("7", async () => { throw error; });
+      const secondRun = vi.fn(async () => {});
+      const second = guard.enqueuePrompt("7", secondRun);
+      await expect(first).rejects.toBe(error);
+      await second;
+      expect(secondRun).toHaveBeenCalledOnce();
+      expect(guard.isSwitchBlocked("7")).toBe(false);
+    });
+  });
+
   describe("Telegram wizard state", () => {
     const instance: AgentInstance = {
       id: "agent-1", identityId: "identity", identityVersion: "1",
@@ -255,13 +306,13 @@ describe("Telegram reusable modules", () => {
         sendWithKeyboard: vi.fn(async () => 1),
         api: vi.fn(async (_method: string, _payload: object) => ({})),
         callbacks: { createNewSession: vi.fn(async () => ({ id: "new", title: "Title" })) },
-        isSessionSwitchBlocked: vi.fn(() => false)
+        sessionGuard: { isSwitchBlocked: vi.fn(() => false) }
       };
       const wizard = new NewSessionWizard(ctx);
       await wizard.start("agent-1", "7");
       await wizard.finish("7", " ");
       await wizard.finish("7", "a".repeat(101));
-      ctx.isSessionSwitchBlocked.mockReturnValueOnce(true);
+      ctx.sessionGuard.isSwitchBlocked.mockReturnValueOnce(true);
       await wizard.finish("7", "Name");
       expect(ctx.send).toHaveBeenLastCalledWith("7", SESSION_SWITCH_BLOCKED_MESSAGE);
       expect(wizard.hasTopic("7")).toBe(true);
@@ -278,7 +329,7 @@ describe("Telegram reusable modules", () => {
         sendWithKeyboard: vi.fn(async () => 1),
         api: vi.fn(async (_method: string, _payload: object) => ({})),
         callbacks: { createNewSession: vi.fn(async () => ({ id: "new" })) },
-        isSessionSwitchBlocked: vi.fn(() => false)
+        sessionGuard: { isSwitchBlocked: vi.fn(() => false) }
       };
       const wizard = new NewSessionWizard(ctx);
       await wizard.start("agent-1", "7");
@@ -286,12 +337,12 @@ describe("Telegram reusable modules", () => {
       expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
         callback_query_id: "wrong-topic", text: "This request expired.", show_alert: true
       });
-      ctx.isSessionSwitchBlocked.mockReturnValueOnce(true);
+      ctx.sessionGuard.isSwitchBlocked.mockReturnValueOnce(true);
       await wizard.skip("7", "blocked");
       expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
         callback_query_id: "blocked", text: SESSION_SWITCH_BLOCKED_MESSAGE, show_alert: true
       });
-      ctx.isSessionSwitchBlocked.mockReturnValueOnce(false).mockReturnValueOnce(true);
+      ctx.sessionGuard.isSwitchBlocked.mockReturnValueOnce(false).mockReturnValueOnce(true);
       await wizard.skip("7", "racing");
       expect(ctx.send).toHaveBeenLastCalledWith("7", SESSION_SWITCH_BLOCKED_MESSAGE);
       expect(ctx.callbacks.createNewSession).not.toHaveBeenCalled();

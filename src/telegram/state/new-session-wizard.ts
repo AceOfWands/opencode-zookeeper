@@ -1,5 +1,6 @@
 import { logger } from "../../logger.js";
 import type { InteractionCallbacks, TelegramCommandContext } from "../commands/context.js";
+import type { SessionGuard } from "./session-guard.js";
 
 export const SESSION_SWITCH_BLOCKED_MESSAGE =
   "Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.";
@@ -7,7 +8,7 @@ export const SESSION_SWITCH_BLOCKED_MESSAGE =
 type NewSessionWizardContext = Pick<TelegramCommandContext, "send" | "sendWithKeyboard"> & {
   api(method: string, payload: object): Promise<unknown>;
   callbacks: Pick<InteractionCallbacks, "createNewSession">;
-  isSessionSwitchBlocked(topicId: string): boolean;
+  sessionGuard: Pick<SessionGuard, "isSwitchBlocked">;
 };
 
 export class NewSessionWizard {
@@ -20,7 +21,7 @@ export class NewSessionWizard {
   }
 
   async start(instanceId: string, topicId: string): Promise<void> {
-    if (this.context.isSessionSwitchBlocked(topicId)) {
+    if (this.context.sessionGuard.isSwitchBlocked(topicId)) {
       await this.context.send(topicId, SESSION_SWITCH_BLOCKED_MESSAGE);
       return;
     }
@@ -53,7 +54,7 @@ export class NewSessionWizard {
       await this.context.api("answerCallbackQuery", { callback_query_id: callbackId, text: "This request expired.", show_alert: true });
       return;
     }
-    if (this.context.isSessionSwitchBlocked(topicId)) {
+    if (this.context.sessionGuard.isSwitchBlocked(topicId)) {
       await this.context.api("answerCallbackQuery", {
         callback_query_id: callbackId, text: SESSION_SWITCH_BLOCKED_MESSAGE, show_alert: true
       });
@@ -64,7 +65,7 @@ export class NewSessionWizard {
   }
 
   private async complete(instanceId: string, topicId: string, oldSessionTitle?: string): Promise<void> {
-    if (this.context.isSessionSwitchBlocked(topicId)) {
+    if (this.context.sessionGuard.isSwitchBlocked(topicId)) {
       await this.context.send(topicId, SESSION_SWITCH_BLOCKED_MESSAGE);
       return;
     }
