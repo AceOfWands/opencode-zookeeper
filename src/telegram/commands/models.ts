@@ -146,8 +146,20 @@ export async function handleModelsPageCallback(
 }
 
 export const currentModelCommand: TelegramCommand = {
-  name: "model", aliases: [], description: "Show the current model in an agent topic", handler: currentModel
+  name: "model", aliases: [], description: "Show the current model in an agent topic",
+  menu: [{ category: "Models", id: "current-model", label: "Current model", command: "/model" }], handler: currentModel
 };
 export const modelsCommand: TelegramCommand = {
-  name: "models", aliases: [], description: "List or search available models in an agent topic", handler: models
+  name: "models", aliases: [], description: "List or search available models in an agent topic",
+  menu: [
+    { category: "Models", id: "list-models", label: "List models", command: "/models" },
+    {
+      category: "Models",
+      id: "search-models",
+      label: "Search models: /models <query>",
+      suggestion: "Use /models <query> to search available models."
+    },
+    { category: "Models", id: "set-model", label: "Set model by provider/model", command: "/models set" }
+  ],
+  handler: models
 };

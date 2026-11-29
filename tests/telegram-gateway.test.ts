@@ -29,6 +29,22 @@ function message(topic: number, text: string, extra: Record<string, unknown> = {
   };
 }
 
+function menuCallback(data: string, topicId: number | null = 7) {
+  return {
+    update_id: 1,
+    callback_query: {
+      id: `menu-${data}`,
+      from: { id: 123, is_bot: false },
+      message: {
+        message_id: 501,
+        ...(topicId === null ? {} : { message_thread_id: topicId }),
+        chat: { id: 123, type: "private" }
+      },
+      data
+    }
+  };
+}
+
 function setup() {
   let messageId = 100;
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
@@ -247,8 +263,19 @@ describe("Telegram private topics", () => {
     expect(calls).toContainEqual(expect.objectContaining({
       url: expect.stringContaining("/sendMessage"),
       body: expect.objectContaining({
-        text: "OpenCode Agent Manager\n\nChoose a command:",
-        reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) })
+        text: "Menu",
+        reply_markup: expect.objectContaining({
+          inline_keyboard: expect.arrayContaining([
+            [
+              { text: "Agent menu", callback_data: "menu:category:agent" },
+              { text: "Sessions menu", callback_data: "menu:category:sessions" }
+            ],
+            [
+              { text: "Models menu", callback_data: "menu:category:models" },
+              { text: "Providers menu", callback_data: "menu:category:providers" }
+            ]
+          ])
+        })
       })
     }));
   });
@@ -282,9 +309,9 @@ describe("Telegram private topics", () => {
     ["/status extra", "Usage: /status"],
     ["/reboot extra", "Usage: /reboot"],
     ["/model extra", "Usage: /model"],
-    ["/new_session extra", "Usage: /new-session"],
-    ["/list_sessions extra", "Usage: /list-sessions"],
-    ["/search_session", "Usage: /search-session QUERY"],
+    ["/new_session extra", "Usage: /new_session"],
+    ["/list_sessions extra", "Usage: /list_sessions"],
+    ["/search_session", "Usage: /search_session QUERY"],
     ["/models set invalid", "Usage: /models set <provider>/<model-id>"],
     ["/agent_oauth", "Usage: /agent_oauth providers | authorize <provider-id> | callback <provider-id> [code]"],
     ["/agent_create INVALID Name", "Usage: /agent_create <identity-id> <agent name> (name: 1-60 characters)."]
@@ -370,20 +397,82 @@ describe("Telegram private topics", () => {
   it("lists identities from the main menu without sending into the callback topic", async () => {
     const { gateway, catalog, sent } = setup();
     catalog.list.mockResolvedValue([{ id: "test", name: "Test", version: "1" }]);
-    await gateway.handleUpdate({
-      update_id: 2,
-      callback_query: {
-        id: "menu-identities",
-        from: { id: 123, is_bot: false },
-        message: { message_id: 10, message_thread_id: 7, chat: { id: 123, type: "private" } },
-        data: "menu_identities"
-      }
-    });
-    expect(sent()).toEqual([
-      expect.objectContaining({ callback_query_id: "menu-identities" }),
-      expect.objectContaining({ text: "Available identities:\ntest - Test (v1)" })
+    await gateway.handleUpdate(message(7, "/start", { message_thread_id: undefined }) as never);
+    await gateway.handleUpdate(menuCallback("menu:category:providers", null) as never);
+    const providersMenu = sent().find(payload =>
+      payload.reply_markup?.inline_keyboard?.some(row => row.some(button => button.text === "List identities"))
+    );
+    expect(providersMenu?.reply_markup.inline_keyboard).toContainEqual([
+      { text: "List identities", callback_data: "menu:action:list-identities" }
     ]);
-    expect(sent()[1]).not.toHaveProperty("message_thread_id");
+    expect(providersMenu?.reply_markup.inline_keyboard).toContainEqual([
+      { text: "Provider OAuth", callback_data: "menu:action:provider-oauth" }
+    ]);
+
+    await gateway.handleUpdate(menuCallback("menu:action:list-identities", null) as never);
+    expect(sent()).toContainEqual(expect.objectContaining({ text: "Available identities:\ntest - Test (v1)" }));
+    expect(sent().at(-1)).not.toHaveProperty("message_thread_id");
+  });
+
+  it("navigates inline menu categories and runs the selected session command", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/start") as never);
+    await gateway.handleUpdate(menuCallback("menu:category:sessions") as never);
+    expect(sent()).toContainEqual(expect.objectContaining({
+      chat_id: "123",
+      message_id: 501,
+      text: "Menu",
+      reply_markup: expect.objectContaining({
+        inline_keyboard: expect.arrayContaining([
+          [{ text: "New session", callback_data: "menu:action:new-session" }],
+          [{ text: "List sessions", callback_data: "menu:action:list-sessions" }],
+          [{ text: "Search sessions: /search_session <query>", callback_data: "menu:action:search-sessions" }],
+          [{ text: "Delete sessions", callback_data: "menu:action:delete-sessions" }],
+          [{ text: "Back to categories", callback_data: "menu:categories" }]
+        ])
+      })
+    }));
+
+    await gateway.handleUpdate(menuCallback("menu:action:list-sessions") as never);
+    expect(callbacks.listSessions).toHaveBeenCalledWith("agent-7", 100);
+    expect(sent()).toContainEqual(expect.objectContaining({ text: "No sessions are available." }));
+
+    await gateway.handleUpdate(menuCallback("menu:categories") as never);
+    expect(sent().at(-1)).toMatchObject({
+      message_id: 501,
+      text: "Menu",
+      reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) })
+    });
+  });
+
+  it("shows separate model browsing and model-setting actions", async () => {
+    const { gateway, sent } = setup();
+    await gateway.handleUpdate(message(7, "/start") as never);
+    await gateway.handleUpdate(menuCallback("menu:category:models") as never);
+    const modelsMenu = sent().find(payload =>
+      payload.reply_markup?.inline_keyboard?.some(row => row.some(button => button.text === "List models"))
+    );
+    expect(modelsMenu?.reply_markup.inline_keyboard).toContainEqual([
+      { text: "List models", callback_data: "menu:action:list-models" }
+    ]);
+    expect(modelsMenu?.reply_markup.inline_keyboard).toContainEqual([
+      { text: "Search models: /models <query>", callback_data: "menu:action:search-models" }
+    ]);
+    expect(modelsMenu?.reply_markup.inline_keyboard).toContainEqual([
+      { text: "Set model by provider/model", callback_data: "menu:action:set-model" }
+    ]);
+
+    await gateway.handleUpdate(menuCallback("menu:action:search-models") as never);
+    expect(sent().at(-1).text).toBe("Use /models &lt;query&gt; to search available models.");
+    await gateway.handleUpdate(menuCallback("menu:action:set-model") as never);
+    expect(sent().at(-1).text).toBe("Usage: /models set &lt;provider&gt;/&lt;model-id&gt;");
+  });
+
+  it("does not interpret ordinary messages matching menu labels as menu selections", async () => {
+    const { gateway, callbacks, onMessage } = setup();
+    await gateway.handleUpdate(message(7, "List sessions") as never);
+    expect(onMessage).toHaveBeenCalledWith("agent-7", "List sessions", expect.any(Object), undefined);
+    expect(callbacks.listSessions).not.toHaveBeenCalled();
   });
 
   it("executes provider OAuth operations", async () => {
@@ -712,7 +801,7 @@ describe("Telegram private topics", () => {
     expect(sent().map(payload => payload.text)).toContain("Use this command in an agent topic.");
     expect(sent()).toContainEqual(expect.objectContaining({
       message_thread_id: 7,
-      text: "Usage: /search-session QUERY"
+      text: "Usage: /search_session QUERY"
     }));
   });
 
@@ -835,7 +924,7 @@ describe("Telegram private topics", () => {
 
     expect(callbacks.createNewSession).not.toHaveBeenCalled();
     expect(sent().map(payload => payload.text)).toContain("Use this command in an agent topic.");
-    expect(sent().map(payload => payload.text)).toContain("Usage: /new-session");
+    expect(sent().map(payload => payload.text)).toContain("Usage: /new_session");
   });
 
   it("only reboots an agent from its topic and accepts no arguments", async () => {
@@ -1067,7 +1156,9 @@ describe("Telegram private topics", () => {
         message: { message_id: 501, chat: { id: 123, type: "private" } }, data
       }
     });
-    await click("menu_create");
+    await gateway.handleUpdate(message(7, "/start", { message_thread_id: undefined }) as never);
+    await gateway.handleUpdate(message(7, "Agent menu", { message_thread_id: undefined }) as never);
+    await gateway.handleUpdate(message(7, "/create", { message_thread_id: undefined }) as never);
     await click("ac_identity:0");
     await gateway.handleUpdate(message(7, " Alex ", { message_thread_id: undefined }));
     await click("ac_cancel");

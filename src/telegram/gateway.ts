@@ -14,8 +14,10 @@ import {
   splitTelegramText,
   TELEGRAM_MESSAGE_MAX_LENGTH
 } from "./markdown.js";
-import { findTelegramCommand, formatTelegramHelp, getTelegramCommandDescriptions } from "./commands/registry.js";
-import { sendIdentities } from "./commands/agent.js";
+import {
+  findTelegramCommand, formatTelegramHelp, getTelegramCommandDescriptions, getTelegramMenuCategories
+} from "./commands/registry.js";
+import { handleMenuCallback } from "./commands/menu.js";
 import { handleModelSetCallback, handleModelsPageCallback } from "./commands/models.js";
 import {
   handleDeleteSessionCallback, handleDeleteSessionPageCallback,
@@ -150,6 +152,7 @@ export class TelegramGateway {
       sessionGuard: this.sessionGuard,
       modelBrowser: this.modelBrowser,
       sessionBrowser: this.sessionBrowser,
+      getMenuCategories: getTelegramMenuCategories,
       dispatch: (command, input) => this.executeCommand(command, input),
       formatHelp: formatTelegramHelp
     };
@@ -967,38 +970,17 @@ export class TelegramGateway {
     const topicId = callback.message?.message_thread_id === undefined
       ? undefined
       : String(callback.message.message_thread_id);
+    if (await handleMenuCallback(
+      this.commandContext,
+      callback,
+      topicId,
+      (commandTopicId, command) => this.handleCommand(commandTopicId, command)
+    )) return;
     if (topicId && data === "ans_skip") {
       await this.newSessionWizard.skip(topicId, callback.id);
       return;
     }
     if (topicId && data && await this.callbackRouter.dispatch(data, callback, topicId)) return;
-    if (data === "menu_create") {
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
-      await this.creationWizard.start();
-      return;
-    }
-    if (data === "menu_identities") {
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
-      await sendIdentities(this.commandContext, undefined);
-      return;
-    }
-    if (data === "menu_oauth") {
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id });
-      const topicId = callback.message?.message_thread_id === undefined
-        ? undefined
-        : String(callback.message.message_thread_id);
-      const instance = topicId ? this.registry.getByTopic(topicId) : undefined;
-      if (!instance) {
-        await this.send(topicId, "Open an agent topic, then use Provider OAuth.");
-        return;
-      }
-      const result = await this.callbacks.listProviderAuth(instance.id);
-      await this.send(topicId, result.providers.length
-        ? result.providers.map(provider =>
-          `${provider.id} - ${provider.name}${result.connected.includes(provider.id) ? " (connected)" : ""}${result.oauthProviders.includes(provider.id) ? " (OAuth)" : ""}`).join("\n")
-        : "No providers are available.");
-      return;
-    }
     if (data?.startsWith("ac_identity:")) {
       await this.creationWizard.selectIdentity(Number(data.slice("ac_identity:".length)), callback.id);
       return;

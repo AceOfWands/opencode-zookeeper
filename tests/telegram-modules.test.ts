@@ -159,7 +159,7 @@ describe("Telegram reusable modules", () => {
         newSessionWizard: { start: vi.fn(async () => {}) }
       };
       await newSession(ctx, { topicId: "7", args: ["extra"], text: "/new-session extra" });
-      expect(ctx.send).toHaveBeenCalledWith("7", "Usage: /new-session");
+      expect(ctx.send).toHaveBeenCalledWith("7", "Usage: /new_session");
       expect(ctx.newSessionWizard.start).not.toHaveBeenCalled();
       ctx.requireAgent.mockResolvedValueOnce(undefined);
       await newSession(ctx, { topicId: "7", args: [], text: "/new-session" });
@@ -219,7 +219,7 @@ describe("Telegram reusable modules", () => {
     it("validates and searches sessions, preserving the full query", async () => {
       const ctx = sessionContext();
       await searchSessions(ctx, { topicId: "7", args: [], text: "/search_session" });
-      expect(ctx.send).toHaveBeenLastCalledWith("7", "Usage: /search-session QUERY");
+      expect(ctx.send).toHaveBeenLastCalledWith("7", "Usage: /search_session QUERY");
       expect(ctx.callbacks.listSessions).not.toHaveBeenCalled();
 
       await searchSessions(ctx, { topicId: "7", args: ["Auth", "design"], text: "/search_session Auth design" });

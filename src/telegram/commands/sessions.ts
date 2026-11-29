@@ -142,7 +142,7 @@ export async function listSessions(
   const instance = await context.requireAgent(topicId);
   if (!instance || !topicId) return;
   if (args.length !== 0) {
-    await context.send(topicId, "Usage: /list-sessions");
+    await context.send(topicId, "Usage: /list_sessions");
     return;
   }
   await loadSessions(context, topicId, instance, undefined, "list");
@@ -156,7 +156,7 @@ export async function searchSessions(
   if (!instance || !topicId) return;
   const search = args.join(" ").trim();
   if (!search) {
-    await context.send(topicId, "Usage: /search-session QUERY");
+    await context.send(topicId, "Usage: /search_session QUERY");
     return;
   }
   if (search.length > 100) {
@@ -295,11 +295,19 @@ export async function handleSessionPageCallback(
 }
 
 export const listSessionsCommand: TelegramCommand = {
-  name: "list_sessions", aliases: ["list-sessions"], description: "List sessions for this agent", handler: listSessions
+  name: "list_sessions", aliases: ["list-sessions"], description: "List sessions for this agent",
+  menu: [{ category: "Sessions", id: "list-sessions", label: "List sessions", command: "/list_sessions" }], handler: listSessions
 };
 export const searchSessionsCommand: TelegramCommand = {
-  name: "search_session", aliases: ["search-session"], description: "Search sessions by title", handler: searchSessions
+  name: "search_session", aliases: ["search-session"], description: "Search sessions by title",
+  menu: [{
+    category: "Sessions",
+    id: "search-sessions",
+    label: "Search sessions: /search_session <query>",
+    suggestion: "Use /search_session <query> to search sessions."
+  }], handler: searchSessions
 };
 export const deleteSessionsCommand: TelegramCommand = {
-  name: "delete_session", aliases: ["delete-session"], description: "Delete sessions, optionally filtering by title", handler: deleteSessions
+  name: "delete_session", aliases: ["delete-session"], description: "Delete sessions, optionally filtering by title",
+  menu: [{ category: "Sessions", id: "delete-sessions", label: "Delete sessions", command: "/delete_session" }], handler: deleteSessions
 };

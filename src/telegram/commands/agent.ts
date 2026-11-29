@@ -1,6 +1,4 @@
 import { logger } from "../../logger.js";
-import { config } from "../../config.js";
-import { inlineButton, inlineKeyboard } from "../ui/keyboard.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./context.js";
 import type { TelegramCommand } from "./registry.js";
 
@@ -10,21 +8,6 @@ type AgentCommandContext = Pick<TelegramCommandContext, "send" | "requireAgent">
 type IdentityCommandContext = Pick<TelegramCommandContext, "send"> & {
   catalog: Pick<TelegramCommandContext["catalog"], "list">;
 };
-
-export async function start(context: Pick<TelegramCommandContext, "api">, { topicId }: TelegramCommandInput): Promise<void> {
-  await context.api("sendMessage", {
-    chat_id: config.TELEGRAM_OWNER_USER_ID,
-    ...(topicId ? { message_thread_id: Number(topicId) } : {}),
-    text: "OpenCode Agent Manager\n\nChoose a command:",
-    reply_markup: {
-      inline_keyboard: inlineKeyboard(
-        [inlineButton("Create agent", "menu_create")],
-        [inlineButton("List identities", "menu_identities")],
-        [inlineButton("Provider OAuth", "menu_oauth")]
-      )
-    }
-  });
-}
 
 export async function create(context: Pick<TelegramCommandContext, "creationWizard">): Promise<void> {
   await context.creationWizard.start();
@@ -44,7 +27,7 @@ export async function newSession(
   const instance = await context.requireAgent(topicId);
   if (!instance || !topicId) return;
   if (args.length !== 0) {
-    await context.send(topicId, "Usage: /new-session");
+    await context.send(topicId, "Usage: /new_session");
     return;
   }
   await context.newSessionWizard.start(instance.id, topicId);
@@ -109,27 +92,29 @@ export async function reboot(context: AgentCommandContext, { topicId, args }: Te
   }
 }
 
-export const startCommand: TelegramCommand = {
-  name: "start", aliases: [], description: "Open the main menu", handler: start
-};
 export const createCommand: TelegramCommand = {
-  name: "create", aliases: [], description: "Create a new agent", handler: create
+  name: "create", aliases: [], description: "Create a new agent",
+  menu: [{ category: "Agent", id: "create-agent", label: "Create agent", command: "/create" }], handler: create
 };
 export const cancelCommand: TelegramCommand = {
   name: "cancel", aliases: [], description: "Cancel agent creation", handler: cancel
 };
 export const newSessionCommand: TelegramCommand = {
-  name: "new_session", aliases: ["new-session"], description: "Create a new OpenCode session for this agent", handler: newSession
+  name: "new_session", aliases: ["new-session"], description: "Create a new OpenCode session for this agent",
+  menu: [{ category: "Sessions", id: "new-session", label: "New session", command: "/new_session" }], handler: newSession
 };
 export const identitiesCommand: TelegramCommand = {
-  name: "identities", aliases: [], description: "List available identities", handler: identities
+  name: "identities", aliases: [], description: "List available identities",
+  menu: [{ category: "Providers", id: "list-identities", label: "List identities", command: "/identities" }], handler: identities
 };
 export const agentCreateCommand: TelegramCommand = {
   name: "agent_create", aliases: [], description: "Create an agent with explicit arguments", handler: agentCreate
 };
 export const statusCommand: TelegramCommand = {
-  name: "status", aliases: [], description: "Show the agent status in its topic", handler: status
+  name: "status", aliases: [], description: "Show the agent status in its topic",
+  menu: [{ category: "Agent", id: "agent-status", label: "Agent status", command: "/status" }], handler: status
 };
 export const rebootCommand: TelegramCommand = {
-  name: "reboot", aliases: [], description: "Reboot this agent", handler: reboot
+  name: "reboot", aliases: [], description: "Reboot this agent",
+  menu: [{ category: "Agent", id: "restart-agent", label: "Restart agent", command: "/reboot" }], handler: reboot
 };

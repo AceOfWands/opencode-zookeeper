@@ -41,6 +41,17 @@ export interface TelegramCommandInput {
   text: string;
 }
 
+export type TelegramMenuCategoryName = "Agent" | "Sessions" | "Models" | "Providers";
+
+export type TelegramMenuCommand =
+  | { id: string; label: string; command: string }
+  | { id: string; label: string; suggestion: string };
+
+export interface TelegramMenuCategory {
+  name: TelegramMenuCategoryName;
+  commands: TelegramMenuCommand[];
+}
+
 export interface TelegramCommandContext {
   send(topicId: string | undefined, text: string, replyTo?: number): Promise<void>;
   sendWithKeyboard(topicId: string, text: string, keyboard: InlineKeyboard, replyTo?: number): Promise<number>;
@@ -55,6 +66,7 @@ export interface TelegramCommandContext {
   sessionGuard: SessionGuard;
   modelBrowser: ModelBrowser;
   sessionBrowser: SessionBrowser;
+  getMenuCategories(): TelegramMenuCategory[];
   dispatch(command: string, input: TelegramCommandInput): Promise<void>;
   formatHelp(): string;
 }
