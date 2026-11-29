@@ -5,7 +5,7 @@ import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput
 import type { TelegramCommand } from "./registry.js";
 
 type AgentCommandContext = Pick<TelegramCommandContext, "send" | "requireAgent"> & {
-  callbacks: Pick<InteractionCallbacks, "isProcessingInteraction" | "getCurrentModel" | "restartAgent">;
+  callbacks: Pick<InteractionCallbacks, "isProcessingInteraction" | "restartAgent">;
 };
 type IdentityCommandContext = Pick<TelegramCommandContext, "send"> & {
   catalog: Pick<TelegramCommandContext["catalog"], "list">;
@@ -93,24 +93,6 @@ export async function status(context: AgentCommandContext, { topicId, args }: Te
   await context.send(topicId, `Agent: ${instance.displayName}\nRuntime status: ${instance.status}\nOrchestrator interaction: ${interaction}`);
 }
 
-export async function model(context: AgentCommandContext, { topicId, args }: TelegramCommandInput): Promise<void> {
-  const instance = await context.requireAgent(topicId);
-  if (!instance) return;
-  if (args.length !== 0) {
-    await context.send(topicId, "Usage: /model");
-    return;
-  }
-  try {
-    const currentModel = await context.callbacks.getCurrentModel(instance.id);
-    await context.send(topicId, currentModel
-      ? `Current model: ${currentModel.providerId}/${currentModel.modelId}${currentModel.modelName ? ` - ${currentModel.modelName}` : ""}`
-      : "No model information is available for this agent.");
-  } catch (error) {
-    logger.error({ err: error, topicId, instanceId: instance.id }, "Get current model failed");
-    await context.send(topicId, "Could not get the current model. Check the orchestrator logs.");
-  }
-}
-
 export async function reboot(context: AgentCommandContext, { topicId, args }: TelegramCommandInput): Promise<void> {
   const instance = await context.requireAgent(topicId);
   if (!instance) return;
@@ -127,9 +109,6 @@ export async function reboot(context: AgentCommandContext, { topicId, args }: Te
   }
 }
 
-export const modelCommand: TelegramCommand = {
-  name: "model", aliases: [], description: "Show the current model in an agent topic", handler: model
-};
 export const startCommand: TelegramCommand = {
   name: "start", aliases: [], description: "Open the main menu", handler: start
 };

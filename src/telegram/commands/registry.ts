@@ -1,9 +1,10 @@
 import type { TelegramCommandContext, TelegramCommandInput } from "./context.js";
 import {
   agentCreateCommand, cancelCommand, createCommand, identitiesCommand,
-  modelCommand, newSessionCommand, rebootCommand, startCommand, statusCommand
+  newSessionCommand, rebootCommand, startCommand, statusCommand
 } from "./agent.js";
 import { helpCommand } from "./help.js";
+import { currentModelCommand, modelsCommand } from "./models.js";
 
 export interface TelegramCommand {
   name: string;
@@ -29,8 +30,8 @@ export const TELEGRAM_COMMANDS: TelegramCommand[] = [
   cancelCommand,
   identitiesCommand,
   agentCreateCommand,
-  command("models", [], "List or search available models in an agent topic"),
-  modelCommand,
+  modelsCommand,
+  currentModelCommand,
   statusCommand,
   newSessionCommand,
   command("list_sessions", ["list-sessions"], "List sessions for this agent"),

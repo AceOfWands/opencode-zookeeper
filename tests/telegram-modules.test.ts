@@ -2,11 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import { CallbackRouter } from "../src/telegram/callbacks/router.js";
 import { ExpiringCache } from "../src/telegram/state/expiring-cache.js";
 import { filterList, paginate } from "../src/telegram/ui/list.js";
-import { agentCreate, cancel, create, identities, model, newSession, reboot, status } from "../src/telegram/commands/agent.js";
+import { agentCreate, cancel, create, identities, newSession, reboot, status } from "../src/telegram/commands/agent.js";
+import {
+  currentModel, handleModelSetCallback, handleModelsPageCallback, models
+} from "../src/telegram/commands/models.js";
 import { help } from "../src/telegram/commands/help.js";
 import { CreationWizard } from "../src/telegram/state/creation-wizard.js";
 import { NewSessionWizard, SESSION_SWITCH_BLOCKED_MESSAGE } from "../src/telegram/state/new-session-wizard.js";
 import { SessionGuard } from "../src/telegram/state/session-guard.js";
+import { ModelBrowser } from "../src/telegram/state/model-browser.js";
 import type { AgentInstance } from "../src/types.js";
 
 describe("Telegram reusable modules", () => {
@@ -43,7 +47,7 @@ describe("Telegram reusable modules", () => {
     it("uses the supplied context for status, model and reboot", async () => {
       const ctx = context();
       await status(ctx, input);
-      await model(ctx, input);
+      await currentModel(ctx, input);
       await reboot(ctx, input);
       expect(ctx.callbacks.isProcessingInteraction).toHaveBeenCalledWith("agent-1");
       expect(ctx.callbacks.getCurrentModel).toHaveBeenCalledWith("agent-1");
@@ -56,7 +60,7 @@ describe("Telegram reusable modules", () => {
     });
 
     it.each([
-      [status, "status"], [model, "model"], [reboot, "reboot"]
+      [status, "status"], [currentModel, "model"], [reboot, "reboot"]
     ] as const)("validates %s before invoking callbacks", async (handler, name) => {
       const ctx = context();
       await handler(ctx, { ...input, args: ["extra"] });
@@ -74,7 +78,7 @@ describe("Telegram reusable modules", () => {
       const ctx = context();
       ctx.callbacks.getCurrentModel.mockRejectedValueOnce(new Error("failure"));
       ctx.callbacks.restartAgent.mockRejectedValueOnce(new Error("failure"));
-      await model(ctx, input);
+      await currentModel(ctx, input);
       await reboot(ctx, input);
       expect(ctx.send.mock.calls).toEqual([
         ["7", "Could not get the current model. Check the orchestrator logs."],
@@ -184,6 +188,105 @@ describe("Telegram reusable modules", () => {
       expect(guard.isSwitchBlocked("7")).toBe(true);
       guard.endInteraction("7", "permission:p");
       expect(guard.isSwitchBlocked("7")).toBe(false);
+    });
+
+    describe("Telegram model commands and browser", () => {
+      const instance: AgentInstance = {
+        id: "agent-1", identityId: "identity", identityVersion: "1",
+        displayName: "Agent", status: "running", containerName: "container", createdAt: "2026-01-01"
+      };
+      const available = Array.from({ length: 12 }, (_, index) => ({
+        providerId: index < 11 ? "provider" : "other",
+        providerName: index < 11 ? "Provider" : "Other",
+        modelId: `model-${index + 1}`,
+        modelName: `Model ${index + 1}`
+      }));
+
+      function modelContext() {
+        const browser = new ModelBrowser();
+        const ctx = {
+          send: vi.fn(async (_topicId: string | undefined, _text: string) => {}),
+          sendWithKeyboard: vi.fn(async (_topicId: string, _text: string, _keyboard: unknown) => 1),
+          api: vi.fn(async (_method: string, _payload: object) => ({})),
+          requireAgent: vi.fn(async () => instance),
+          registry: { getByTopic: vi.fn((topicId: string) => topicId === "7" ? instance : undefined) },
+          callbacks: {
+            listModels: vi.fn(async () => available),
+            setModel: vi.fn(async () => {}),
+            getCurrentModel: vi.fn(async () => ({ providerId: "provider", modelId: "model" }))
+          },
+          modelBrowser: browser
+        };
+        return ctx;
+      }
+
+      it("caches models per instance and retains the search query for pagination", async () => {
+        const browser = new ModelBrowser();
+        browser.set("7", "agent-1", available, "Model 11");
+        expect(browser.getModels("7", "agent-1")).toBe(available);
+        expect(browser.getSearchQuery("7", "agent-1")).toBe("Model 11");
+        expect(browser.getModels("7", "agent-2")).toBeUndefined();
+        expect(browser.getSearchQuery("7", "agent-2")).toBeUndefined();
+        expect(browser.formatPage(available, 0, "MODEL 11").text)
+          .toBe('Models matching "MODEL 11" (page 1):\nprovider/model-11 - Model 11');
+      });
+
+      it("searches and sets models while preserving the original reference parsing", async () => {
+        const ctx = modelContext();
+        await models(ctx, { topicId: "7", args: ["Model", "11"], text: "/models Model 11" });
+        expect(ctx.callbacks.listModels).toHaveBeenCalledWith("agent-1");
+        expect(ctx.sendWithKeyboard).toHaveBeenCalledWith(
+          "7", 'Models matching "Model 11" (page 1):\nprovider/model-11 - Model 11',
+          [[{ text: "Set Model 11", callback_data: "ams:0:0" }]]
+        );
+        await models(ctx, { topicId: "7", args: ["set", "provider/", "model"], text: "/models set provider/ model" });
+        expect(ctx.callbacks.setModel).toHaveBeenCalledWith("agent-1", "provider", "model");
+        expect(ctx.send).toHaveBeenLastCalledWith("7", "Model set to provider/model.");
+      });
+
+      it("validates topic, model reference and search length", async () => {
+        const ctx = modelContext();
+        await models(ctx, { args: [], text: "/models" });
+        expect(ctx.requireAgent).toHaveBeenCalledWith(undefined);
+        expect(ctx.callbacks.listModels).not.toHaveBeenCalled();
+        await models(ctx, { topicId: "7", args: ["set", "invalid"], text: "/models set invalid" });
+        expect(ctx.send).toHaveBeenLastCalledWith("7", "Usage: /models set <provider>/<model-id>");
+        await models(ctx, { topicId: "7", args: ["x".repeat(101)], text: "/models" });
+        expect(ctx.send).toHaveBeenLastCalledWith("7", "Model search is limited to 100 characters.");
+        expect(ctx.callbacks.listModels).not.toHaveBeenCalled();
+      });
+
+      it("handles model selection validation, expired cache and successful setting", async () => {
+        const ctx = modelContext();
+        await handleModelSetCallback(ctx, { id: "invalid", data: "ams:x:0" }, "7");
+        expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+          callback_query_id: "invalid", text: "Invalid model selection.", show_alert: true
+        });
+        await handleModelSetCallback(ctx, { id: "expired", data: "ams:0:0" }, "7");
+        expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+          callback_query_id: "expired", text: "The model list expired. Run /models again.", show_alert: true
+        });
+        ctx.modelBrowser.set("7", "agent-1", available, "Model 11");
+        await handleModelSetCallback(ctx, { id: "set", data: "ams:0:0" }, "7");
+        expect(ctx.callbacks.setModel).toHaveBeenCalledWith("agent-1", "provider", "model-11");
+        expect(ctx.send).toHaveBeenLastCalledWith("7", "Model set to provider/model-11 - Model 11.");
+        await handleModelSetCallback(ctx, { id: "stale", data: "ams:2:0" }, "7");
+        expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+          callback_query_id: "stale", text: "The selected model is no longer available.", show_alert: true
+        });
+      });
+
+      it("loads model pages, uses cached filtering and reports invalid pages", async () => {
+        const ctx = modelContext();
+        ctx.modelBrowser.set("7", "agent-1", available, "Model 11");
+        await handleModelsPageCallback(ctx, { id: "next", data: "amodel:1" }, "7");
+        expect(ctx.callbacks.listModels).not.toHaveBeenCalled();
+        expect(ctx.send).toHaveBeenCalledWith("7", 'No models match "Model 11".');
+        await handleModelsPageCallback(ctx, { id: "bad-page", data: "amodel:0" }, "7");
+        expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+          callback_query_id: "bad-page", text: "Invalid models page.", show_alert: true
+        });
+      });
     });
 
     it("keeps a topic blocked until its last queued prompt finishes", async () => {

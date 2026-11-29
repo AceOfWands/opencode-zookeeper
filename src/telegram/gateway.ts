@@ -16,6 +16,7 @@ import {
 } from "./markdown.js";
 import { findTelegramCommand, formatTelegramHelp, getTelegramCommandDescriptions } from "./commands/registry.js";
 import { sendIdentities } from "./commands/agent.js";
+import { handleModelSetCallback, handleModelsPageCallback } from "./commands/models.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./commands/context.js";
 import { createTelegramCallbackRouter } from "./callbacks/register.js";
 import type { CallbackRouter } from "./callbacks/router.js";
@@ -23,7 +24,8 @@ import { ExpiringCache } from "./state/expiring-cache.js";
 import { CreationWizard } from "./state/creation-wizard.js";
 import { NewSessionWizard, SESSION_SWITCH_BLOCKED_MESSAGE } from "./state/new-session-wizard.js";
 import { SessionGuard } from "./state/session-guard.js";
-import { filterList, paginate } from "./ui/list.js";
+import { ModelBrowser } from "./state/model-browser.js";
+import { paginate } from "./ui/list.js";
 import { inlineButton } from "./ui/keyboard.js";
 import type { InlineKeyboard } from "./ui/keyboard.js";
 import { randomBytes } from "node:crypto";
@@ -72,12 +74,6 @@ interface TelegramCallbackQuery {
   data?: string;
 }
 
-interface CachedModelList {
-  instanceId: string;
-  models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>;
-  searchQuery?: string;
-}
-
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const MAX_MESSAGE_LENGTH = TELEGRAM_MESSAGE_MAX_LENGTH;
 
@@ -101,7 +97,6 @@ export class TelegramGateway {
     selections: string[][];
   }>();
   private readonly permissionWidgets = new Map<number, OpenCodePermissionRequest>();
-  private readonly modelPageSize = 10;
   private readonly sessionPageSize = 10;
   private readonly sessionCache = new ExpiringCache<string, {
     instanceId: string;
@@ -112,7 +107,7 @@ export class TelegramGateway {
     deleteWidgetId?: string;
     deletedIds?: Set<string>;
   }>(100, 5 * 60 * 1000);
-  private readonly modelCache = new ExpiringCache<string, CachedModelList>(100, 5 * 60 * 1000);
+  private readonly modelBrowser = new ModelBrowser();
   private readonly callbackRouter: CallbackRouter<[TelegramCallbackQuery, string]>;
   private readonly commandContext: TelegramCommandContext;
   private readonly newSessionWizard: NewSessionWizard;
@@ -161,6 +156,7 @@ export class TelegramGateway {
       creationWizard: this.creationWizard,
       newSessionWizard: this.newSessionWizard,
       sessionGuard: this.sessionGuard,
+      modelBrowser: this.modelBrowser,
       dispatch: (command, input) => this.executeCommand(command, input),
       formatHelp: formatTelegramHelp
     };
@@ -172,8 +168,8 @@ export class TelegramGateway {
       sessionDelete: (callback, topicId) => this.handleDeleteSessionCallback(callback, topicId),
       sessionDeletePage: (callback, topicId) => this.handleDeleteSessionPageCallback(callback, topicId),
       sessionPage: (callback, topicId) => this.handleSessionPageCallback(callback, topicId),
-      modelSet: (callback, topicId) => this.handleModelSetCallback(callback, topicId),
-      modelPage: (callback, topicId) => this.handleModelsPageCallback(callback, topicId),
+      modelSet: (callback, topicId) => handleModelSetCallback(this.commandContext, callback, topicId),
+      modelPage: (callback, topicId) => handleModelsPageCallback(this.commandContext, callback, topicId),
       questionOption: (callback, topicId) => this.handleQuestionOptionCallback(callback, topicId),
       questionCustom: (callback, topicId) => this.handleQuestionCustomCallback(callback, topicId),
       questionDone: (callback, topicId) => this.handleQuestionDoneCallback(callback, topicId),
@@ -784,63 +780,6 @@ export class TelegramGateway {
     }
   }
 
-  private getCachedModels(topicId: string, instanceId: string):
-    Array<{ providerId: string; providerName: string; modelId: string; modelName: string }> | undefined {
-    const cached = this.modelCache.get(topicId);
-    if (!cached || cached.instanceId !== instanceId) return undefined;
-    return cached.models;
-  }
-
-  private getCachedModelSearchQuery(topicId: string, instanceId: string): string | undefined {
-    const cached = this.modelCache.get(topicId);
-    if (!cached || cached.instanceId !== instanceId) return undefined;
-    return cached.searchQuery;
-  }
-
-  private cacheModels(
-    topicId: string,
-    instanceId: string,
-    models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>,
-    searchQuery?: string
-  ): void {
-    this.modelCache.set(topicId, {
-      instanceId,
-      models,
-      searchQuery
-    });
-  }
-
-  private formatModelPage(
-    models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>,
-    page: number,
-    searchQuery?: string
-  ): { text: string; keyboard: InlineKeyboard } {
-    const normalizedQuery = searchQuery?.trim().toLowerCase();
-    const visibleModels = filterList(models, normalizedQuery, model => [
-      model.providerId,
-      model.providerName,
-      model.modelId,
-      model.modelName
-    ]);
-    const { items: pageModels, start } = paginate(visibleModels, page, this.modelPageSize);
-    const title = normalizedQuery
-      ? `Models matching "${searchQuery?.trim()}" (page ${page + 1})`
-      : `Available models (page ${page + 1})`;
-    const text = pageModels.length
-      ? `${title}:\n${pageModels.map(model =>
-        `${model.providerId}/${model.modelId} - ${model.modelName}`).join("\n")}`
-      : normalizedQuery
-        ? `No models match "${searchQuery?.trim()}".`
-        : "No models are available.";
-    const keyboard: InlineKeyboard = pageModels.map((model, index) => [
-      inlineButton(`Set ${model.modelName}`, `ams:${page}:${index}`)
-    ]);
-    if (start + pageModels.length < visibleModels.length) {
-      keyboard.push([inlineButton("Load next page", `amodel:${page + 1}`)]);
-    }
-    return { text, keyboard };
-  }
-
   private async handleCommand(topicId: string | undefined, text: string): Promise<void> {
     const [commandToken = "", ...args] = text.trim().split(/\s+/);
     const commandName = commandToken.split("@")[0]?.replace(/^\//, "") ?? "";
@@ -936,42 +875,6 @@ export class TelegramGateway {
       } catch (error) {
         logger.error({ err: error, topicId, instanceId: instance.id }, "List OpenCode sessions failed");
         await this.send(topicId, "Could not list sessions. Check the orchestrator logs.");
-      }
-    } else if (command === "/models") {
-      const instance = topicId && this.registry.getByTopic(topicId);
-      if (!instance) {
-        await this.send(topicId, "Use this command in an agent topic.");
-        return;
-      }
-      const searchQuery = args.join(" ").trim();
-      if (args[0]?.toLowerCase() === "set") {
-        const modelReference = args.slice(1).join("").trim();
-        const separator = modelReference.indexOf("/");
-        if (separator <= 0 || separator === modelReference.length - 1) {
-          await this.send(topicId, "Usage: /models set <provider>/<model-id>");
-          return;
-        }
-        try {
-          await this.callbacks.setModel(instance.id, modelReference.slice(0, separator), modelReference.slice(separator + 1));
-          await this.send(topicId, `Model set to ${modelReference}.`);
-        } catch (error) {
-          logger.error({ err: error, topicId, instanceId: instance.id, model: modelReference }, "Set model failed");
-          await this.send(topicId, "Could not set the model. Check the orchestrator logs.");
-        }
-        return;
-      }
-      if (searchQuery.length > 100) {
-        await this.send(topicId, "Model search is limited to 100 characters.");
-        return;
-      }
-      const models = this.getCachedModels(topicId, instance.id)
-        ?? await this.callbacks.listModels(instance.id);
-      this.cacheModels(topicId, instance.id, models, searchQuery || undefined);
-      const page = this.formatModelPage(models, 0, searchQuery || undefined);
-      if (page.keyboard.length) {
-        await this.sendWithKeyboard(topicId, page.text, page.keyboard);
-      } else {
-        await this.send(topicId, page.text);
       }
     } else if (command === "/agent_oauth") {
       const instance = topicId && this.registry.getByTopic(topicId);
@@ -1327,69 +1230,6 @@ export class TelegramGateway {
         await this.send(topicId, "I could not submit that permission decision. The request remains pending.");
       }
     }
-  private async handleModelSetCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
-    const parts = callback.data?.split(":") ?? [];
-    const page = Number(parts[1]);
-    const localIndex = Number(parts[2]);
-    if (!Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(localIndex) || localIndex < 0) {
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid model selection.", show_alert: true });
-      return;
-    }
-    const instance = this.registry.getByTopic(topicId);
-    if (!instance) {
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This agent topic is no longer available.", show_alert: true });
-      return;
-    }
-    const models = this.getCachedModels(topicId, instance.id);
-    if (!models) {
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The model list expired. Run /models again.", show_alert: true });
-      return;
-    }
-    const searchQuery = this.getCachedModelSearchQuery(topicId, instance.id);
-    const visibleModels = filterList(models, searchQuery, model => [
-          model.providerId, model.providerName, model.modelId, model.modelName
-        ]);
-    const model = visibleModels[page * this.modelPageSize + localIndex];
-    if (!model) {
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The selected model is no longer available.", show_alert: true });
-      return;
-    }
-    await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Setting model..." });
-    try {
-      await this.callbacks.setModel(instance.id, model.providerId, model.modelId);
-      await this.send(topicId, `Model set to ${model.providerId}/${model.modelId} - ${model.modelName}.`);
-    } catch (error) {
-      logger.error({ err: error, topicId, instanceId: instance.id, model: model.modelId }, "Inline set model failed");
-      await this.send(topicId, "Could not set the model. Check the orchestrator logs.");
-    }
-  }
-
-  private async handleModelsPageCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
-    const page = Number(callback.data?.slice("amodel:".length));
-    if (!Number.isSafeInteger(page) || page < 1) {
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid models page.", show_alert: true });
-      return;
-    }
-    const instance = this.registry.getByTopic(topicId);
-    if (!instance) {
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This agent topic is no longer available.", show_alert: true });
-      return;
-    }
-    await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Loading models..." });
-    const cached = this.getCachedModels(topicId, instance.id);
-    const models = cached ?? await this.callbacks.listModels(instance.id);
-    const searchQuery = this.getCachedModelSearchQuery(topicId, instance.id);
-    if (!cached) {
-      this.cacheModels(topicId, instance.id, models, searchQuery);
-    }
-    const result = this.formatModelPage(models, page, searchQuery);
-    if (result.keyboard.length) {
-      await this.sendWithKeyboard(topicId, result.text, result.keyboard);
-    } else {
-      await this.send(topicId, result.text);
-    }
-  }
-
   private async handleCallbackQuery(callback: TelegramCallbackQuery): Promise<void> {
     if (String(callback.from.id) !== config.TELEGRAM_OWNER_USER_ID
       || callback.message?.chat.id !== Number(config.TELEGRAM_OWNER_USER_ID)) {
