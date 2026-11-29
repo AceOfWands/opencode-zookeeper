@@ -1,3 +1,4 @@
+import { OAuthUnsupportedError } from "../../agents/interactions.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./context.js";
 import type { TelegramCommand } from "./registry.js";
 
@@ -15,6 +16,21 @@ export async function oauth(
   const instance = await context.requireAgent(topicId);
   if (!instance) return;
 
+  try {
+    await runOAuth(context, instance.id, topicId, args);
+  } catch (error) {
+    if (!(error instanceof OAuthUnsupportedError)) throw error;
+    await context.send(topicId, `Provider '${error.providerId}' does not support OAuth authentication. Use /agent_oauth providers to list the providers with OAuth support.`);
+  }
+}
+
+async function runOAuth(
+  context: OAuthContext,
+  instanceId: string,
+  topicId: string | undefined,
+  args: string[]
+): Promise<void> {
+  const instance = { id: instanceId };
   if (args[0] === "providers" && args.length === 1) {
     const result = await context.callbacks.listProviderAuth(instance.id);
     await context.send(topicId, result.providers.length

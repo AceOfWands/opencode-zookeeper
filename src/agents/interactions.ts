@@ -28,6 +28,13 @@ export class DraftGenerationStoppedError extends Error {
   }
 }
 
+export class OAuthUnsupportedError extends Error {
+  constructor(readonly providerId: string) {
+    super(`Provider '${providerId}' does not offer OAuth authentication`);
+    this.name = "OAuthUnsupportedError";
+  }
+}
+
 export class AgentInteractionService {
   private readonly questions = new AgentQuestionRegistry();
   private readonly permissions = new AgentPermissionRegistry();
@@ -489,7 +496,7 @@ export class AgentInteractionService {
     return this.withOpenCodeClient(instanceId, async client => {
       const methods = await client.providerAuthMethods();
       const methodIndex = methods[providerId]?.findIndex(method => method.type === "oauth") ?? -1;
-      if (methodIndex < 0) throw new Error(`Provider '${providerId}' does not offer OAuth authentication`);
+      if (methodIndex < 0) throw new OAuthUnsupportedError(providerId);
       const authorization = await client.authorizeProviderOAuth(providerId, methodIndex);
       if (!authorization) throw new Error(`Provider '${providerId}' returned no OAuth authorization details`);
       return authorization;
@@ -500,7 +507,7 @@ export class AgentInteractionService {
     await this.withOpenCodeClient(instanceId, async client => {
       const methods = await client.providerAuthMethods();
       const methodIndex = methods[providerId]?.findIndex(method => method.type === "oauth") ?? -1;
-      if (methodIndex < 0) throw new Error(`Provider '${providerId}' does not offer OAuth authentication`);
+      if (methodIndex < 0) throw new OAuthUnsupportedError(providerId);
       const accepted = await client.providerOAuthCallback(providerId, methodIndex, code);
       if (!accepted) throw new Error(`Provider '${providerId}' did not accept the OAuth callback`);
     });

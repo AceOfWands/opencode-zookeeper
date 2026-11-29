@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { config } from "../src/config.js";
 import { TelegramGateway } from "../src/telegram/gateway.js";
+import { OAuthUnsupportedError } from "../src/agents/interactions.js";
 
 const offsets = vi.hoisted(() => new Map<string, number>());
 vi.mock("../src/db.js", () => ({
@@ -338,6 +339,13 @@ describe("Telegram private topics", () => {
     callbacks[callback].mockRejectedValueOnce(new Error("failure"));
     await gateway.handleUpdate(message(7, command));
     expect(sent().at(-1).text).toBe(expected);
+  });
+
+  it("explains when a provider does not support OAuth", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.authorizeProviderOAuth.mockRejectedValueOnce(new OAuthUnsupportedError("anthropic"));
+    await gateway.handleUpdate(message(7, "/agent_oauth authorize anthropic"));
+    expect(sent().at(-1).text).toContain("Provider 'anthropic' does not support OAuth authentication");
   });
 
   it("reports a status callback failure through the message error handler", async () => {
