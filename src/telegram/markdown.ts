@@ -154,6 +154,7 @@ export function splitTelegramHtml(html: string, maxLength = TELEGRAM_MESSAGE_MAX
 
     for (; end < tokens.length; end++) {
       const token = tokens[end];
+      if (!token) throw new Error("Missing Telegram HTML token");
       if (visible + token.visible > maxLength) {
         overflow = true;
         break;
@@ -187,6 +188,7 @@ export function splitTelegramHtml(html: string, maxLength = TELEGRAM_MESSAGE_MAX
     const stack = [...openStack];
     for (let index = start; index < end; index++) {
       const token = tokens[index];
+      if (!token) throw new Error("Missing Telegram HTML token");
       if (!token.text.startsWith("<")) continue;
       const closing = closingTagPattern.exec(token.text);
       if (closing) {
