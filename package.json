@@ -19,15 +19,15 @@
     "typecheck:frontend": "tsc --noEmit -p frontend/tsconfig.json"
   },
   "dependencies": {
-    "@fastify/static": "^10.1.10",
+    "@fastify/static": "^11.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^12.2.0",
-    "dockerode": "^4.0.7",
+    "dockerode": "^5.0.1",
     "fastify": "^5.5.0",
     "js-yaml": "^4.1.0",
     "lru-cache": "^11.5.3",
     "notistack": "^3.0.2",
-    "pino": "^9.9.0",
+    "pino": "^10.4.0",
     "tar-stream": "^3.1.7",
     "zod": "^4.1.5"
   },
@@ -36,7 +36,7 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/dockerode": "^3.3.43",
     "@types/js-yaml": "^4.0.9",
-    "@types/node": "^24.3.0",
+    "@types/node": "^26.6.11",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@types/tar-stream": "^3.1.4",
@@ -46,7 +46,7 @@
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.20.5",
-    "typescript": "^5.9.2",
+    "typescript": "^7.0.2",
     "vite": "^7.3.8",
     "vitest": "^3.2.4"
   }
