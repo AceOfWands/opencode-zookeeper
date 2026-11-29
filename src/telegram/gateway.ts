@@ -153,7 +153,6 @@ export class TelegramGateway {
       modelBrowser: this.modelBrowser,
       sessionBrowser: this.sessionBrowser,
       getMenuCategories: getTelegramMenuCategories,
-      dispatch: (command, input) => this.executeCommand(command, input),
       formatHelp: formatTelegramHelp
     };
     if (config.TRANSCRIPTION_API_KEY && config.TRANSCRIPTION_API_BASE_URL) {
@@ -777,32 +776,6 @@ export class TelegramGateway {
       return;
     }
     await registeredCommand.handler(this.commandContext, { topicId, args, text });
-  }
-
-  private async executeCommand(name: string, { topicId, args }: TelegramCommandInput): Promise<void> {
-    const command = `/${name}`;
-    if (command === "/agent_oauth") {
-      const instance = topicId && this.registry.getByTopic(topicId);
-      if (!instance) {
-        await this.send(topicId, "Use this command in an agent topic.");
-        return;
-      }
-      if (args[0] === "providers" && args.length === 1) {
-        const result = await this.callbacks.listProviderAuth(instance.id);
-        await this.send(topicId, result.providers.length ? result.providers.map(provider =>
-          `${provider.id} - ${provider.name}${result.connected.includes(provider.id) ? " (connected)" : ""}${result.oauthProviders.includes(provider.id) ? " (OAuth)" : ""}`).join("\n") : "No providers are available.");
-      } else if (args[0] === "authorize" && args[1] && args.length === 2) {
-        const result = await this.callbacks.authorizeProviderOAuth(instance.id, args[1]);
-        await this.send(topicId, JSON.stringify(result, null, 2));
-      } else if (args[0] === "callback" && args[1] && args.length <= 3) {
-        await this.callbacks.completeProviderOAuth(instance.id, args[1], args[2]);
-        await this.send(topicId, "Provider OAuth completed.");
-      } else {
-        await this.send(topicId, "Usage: /agent_oauth providers | authorize <provider-id> | callback <provider-id> [code]");
-      }
-    } else {
-      await this.send(topicId, "Unknown command.");
-    }
   }
 
     private async handleQuestionOptionCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {

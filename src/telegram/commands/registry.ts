@@ -9,6 +9,7 @@ import {
 import { startCommand } from "./menu.js";
 import { helpCommand } from "./help.js";
 import { currentModelCommand, modelsCommand } from "./models.js";
+import { oauthCommand } from "./oauth.js";
 import { deleteSessionsCommand, listSessionsCommand, searchSessionsCommand } from "./sessions.js";
 
 export interface TelegramCommand {
@@ -16,24 +17,7 @@ export interface TelegramCommand {
   aliases: string[];
   description: string;
   menu?: Array<{ category: TelegramMenuCategoryName } & TelegramMenuCommand>;
-  legacy?: boolean;
   handler: (context: TelegramCommandContext, input: TelegramCommandInput) => Promise<void>;
-}
-
-function command(
-  name: string,
-  aliases: string[],
-  description: string,
-  menu?: TelegramCommand["menu"]
-): TelegramCommand {
-  return {
-    name,
-    aliases,
-    description,
-    menu,
-    legacy: true,
-    handler: (context, input) => context.dispatch(name, input)
-  };
 }
 
 export const TELEGRAM_COMMANDS: TelegramCommand[] = [
@@ -49,9 +33,7 @@ export const TELEGRAM_COMMANDS: TelegramCommand[] = [
   listSessionsCommand,
   searchSessionsCommand,
   deleteSessionsCommand,
-  command("agent_oauth", [], "Manage provider OAuth", [
-    { category: "Providers", id: "provider-oauth", label: "Provider OAuth", command: "/agent_oauth providers" }
-  ]),
+  oauthCommand,
   rebootCommand,
   helpCommand
 ];

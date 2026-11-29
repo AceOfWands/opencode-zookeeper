@@ -67,6 +67,5 @@ export interface TelegramCommandContext {
   modelBrowser: ModelBrowser;
   sessionBrowser: SessionBrowser;
   getMenuCategories(): TelegramMenuCategory[];
-  dispatch(command: string, input: TelegramCommandInput): Promise<void>;
   formatHelp(): string;
 }
