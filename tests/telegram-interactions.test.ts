@@ -134,6 +134,69 @@ it("creates and persists a new selected session", async () => {
   expect(fetchMock).toHaveBeenCalledWith("http://opencode/session", expect.objectContaining({ method: "POST" }));
 });
 
+it("replaces the active session before deletion and leaves other selections unchanged", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "telegram-delete-session-"));
+  const [{ config }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/config.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  config.instanceRoot = root;
+  const statePath = path.join(root, "agent", "instance-state.json");
+  await mkdir(path.dirname(statePath), { recursive: true });
+  await writeFile(statePath, JSON.stringify({
+    identityFingerprint: "test", sessionId: "active",
+    legacySessionModels: [{ sessionId: "active", model: { providerID: "p", modelID: "m" } }]
+  }));
+  const registry = {
+    get: () => ({ status: "running", containerId: "container", opencodeUrl: "http://opencode", displayName: "Agent" }),
+    getOpenCodePassword: () => "password"
+  };
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/info")) return new Response("Not found", { status: 404 });
+    if (init?.method === "POST" && url.endsWith("/session")) return new Response(JSON.stringify({ id: "replacement" }));
+    if (init?.method === "DELETE") {
+      const state = JSON.parse(await readFile(statePath, "utf8")) as { sessionId: string };
+      expect(state.sessionId).toBe("replacement");
+      return new Response("true");
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const service = new AgentInteractionService(registry as never, {} as never, new AgentActivityCoordinator(), async () => undefined);
+  const watch = vi.spyOn(service, "startOpenCodeEventWatcher").mockImplementation(() => undefined);
+
+  await expect(service.deleteSession("agent", "active")).resolves.toEqual({ id: "replacement" });
+  expect(watch).toHaveBeenCalledWith("agent", expect.anything(), "replacement");
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  expect(state.sessionId).toBe("replacement");
+  expect(state.legacySessionModels).toEqual([]);
+  await expect(service.deleteSession("agent", "other")).resolves.toBeUndefined();
+  expect(watch).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+});
+
+it("does not delete the active session if creating its replacement fails", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "telegram-delete-failure-"));
+  const [{ config }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/config.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  config.instanceRoot = root;
+  const statePath = path.join(root, "agent", "instance-state.json");
+  await mkdir(path.dirname(statePath), { recursive: true });
+  await writeFile(statePath, JSON.stringify({ identityFingerprint: "test", sessionId: "active" }));
+  const registry = {
+    get: () => ({ status: "running", containerId: "container", opencodeUrl: "http://opencode", displayName: "Agent" }),
+    getOpenCodePassword: () => "password"
+  };
+  const fetchMock = vi.fn(async (input: unknown) => String(input).endsWith("/info")
+    ? new Response("Not found", { status: 404 }) : new Response("error", { status: 500 }));
+  vi.stubGlobal("fetch", fetchMock);
+  const service = new AgentInteractionService(registry as never, {} as never, new AgentActivityCoordinator(), async () => undefined);
+  await expect(service.deleteSession("agent", "active")).rejects.toThrow();
+  expect(JSON.parse(await readFile(statePath, "utf8")).sessionId).toBe("active");
+  expect(fetchMock.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "DELETE")).toBe(false);
+});
+
 it("lists and searches legacy OpenCode sessions", async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "telegram-legacy-sessions-"));
   const [{ config }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([

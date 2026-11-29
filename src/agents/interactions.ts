@@ -394,19 +394,48 @@ export class AgentInteractionService {
 
   async selectSession(instanceId: string, sessionId: string): Promise<OpenCodeSession> {
     return await this.withOpenCodeClient(instanceId, async client => {
-      const session = await client.selectSession(sessionId);
+      let session!: OpenCodeSession;
       const statePath = this.stateFile(instanceId);
       await updateInstanceState<InstanceState>(
         statePath,
-        state => {
+        async state => {
+          session = await client.selectSession(sessionId);
           state.sessionId = session.id;
           state.lastInteractionAt = Date.now();
         },
-        { identityFingerprint: "", sessionId: session.id }
+        { identityFingerprint: "" }
       );
       this.stopOpenCodeEventWatcher(instanceId);
       this.startOpenCodeEventWatcher(instanceId, client, session.id);
       return session;
+    });
+  }
+
+  async deleteSession(instanceId: string, sessionId: string): Promise<OpenCodeSession | undefined> {
+    return await this.withOpenCodeClient(instanceId, async client => {
+      const instance = this.registry.get(instanceId);
+      if (!instance) throw new Error("Agent not found");
+      const statePath = this.stateFile(instanceId);
+      let replacement: OpenCodeSession | undefined;
+      await updateInstanceState<InstanceState>(statePath, async state => {
+        if (!state.sessionId) throw new Error("OpenCode session state is missing");
+        if (state.sessionId === sessionId) {
+          replacement = await client.createSession(`${instance.displayName} - ${instanceId.slice(0, 8)}`);
+          if (!replacement.id || replacement.id === sessionId) throw new Error("OpenCode returned an invalid replacement session");
+          state.sessionId = replacement.id;
+          state.lastInteractionAt = Date.now();
+        }
+      }, { identityFingerprint: "" });
+      if (replacement) {
+        this.stopOpenCodeEventWatcher(instanceId);
+        this.startOpenCodeEventWatcher(instanceId, client, replacement.id);
+      }
+      await updateInstanceState<InstanceState>(statePath, async state => {
+        if (state.sessionId === sessionId) throw new Error("Cannot delete the currently selected session");
+        await client.deleteSession(sessionId);
+        state.legacySessionModels = state.legacySessionModels?.filter(entry => entry.sessionId !== sessionId);
+      }, { identityFingerprint: "" });
+      return replacement;
     });
   }
 

@@ -1,6 +1,24 @@
 import { expect, it, vi } from "vitest";
 import { OpenCodeClient } from "../src/opencode/client.js";
 
+it.each(["v1", "v2"] as const)("deletes an encoded session using the %s API and rejects a false result", async version => {
+  const fetchMock = vi.fn(async () => new Response("true", { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = version;
+    await client.deleteSession("session/1");
+    expect(fetchMock).toHaveBeenCalledWith(
+      `http://localhost${version === "v2" ? "/api" : ""}/session/session%2F1`,
+      expect.objectContaining({ method: "DELETE" })
+    );
+    fetchMock.mockResolvedValueOnce(new Response("false", { status: 200 }));
+    await expect(client.deleteSession("session/1")).rejects.toThrow("did not delete");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps polling for health until the configured timeout", async () => {
   const client = new OpenCodeClient("http://localhost", "password");
   const health = vi.spyOn(client, "health");

@@ -275,6 +275,15 @@ export class OpenCodeClient {
       : `/session/${encodedId}`;
     return this.request("PATCH", route, { title });
   }
+  async deleteSession(sessionId: string): Promise<void> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}`);
+    const route = version === "v2" ? `/api/session/${encodedId}` : `/session/${encodedId}`;
+    const result = await this.request<unknown>("DELETE", route);
+    if (result === false || (isRecord(result) && result.data === false)) {
+      throw new Error(`OpenCode DELETE ${route} did not delete the session`);
+    }
+  }
   async switchSessionModel(sessionId: string, providerId: string, modelId: string): Promise<void> {
     const encodedId = encodeURIComponent(sessionId);
     const version = await this.ensureApiVersion(`/api/session/${encodedId}/model`);

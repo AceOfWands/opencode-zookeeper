@@ -58,6 +58,7 @@ function setup() {
     createNewSession: vi.fn(async () => ({ id: "session-new", title: "Agent - agent-7" })),
     listSessions: vi.fn(async () => ({ data: [] })),
     selectSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId, title: "Selected session" })),
+    deleteSession: vi.fn(async (_instanceId: string, _sessionId: string): Promise<{ id: string; title?: string } | undefined> => undefined),
     restartAgent: vi.fn(async () => {}),
     isProcessingInteraction: vi.fn(() => false)
   };
@@ -374,6 +375,59 @@ describe("Telegram private topics", () => {
       message_thread_id: 7,
       text: 'No sessions match "missing".'
     }));
+  });
+
+  it("lists and filters sessions for deletion, rejecting stale and repeated buttons", async () => {
+      const { gateway, callbacks, sent } = setup();
+      callbacks.listSessions.mockResolvedValue({
+        data: [{ id: "session-a", title: "Auth" }, { id: "session-b", title: "Auth design" }]
+      });
+      const click = async (data: string) => gateway.handleUpdate({
+        update_id: 2,
+        callback_query: {
+          id: "delete", from: { id: 123, is_bot: false },
+          message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } }, data
+        }
+      } as never);
+
+      await gateway.handleUpdate(message(7, "/delete_session") as never);
+      expect(callbacks.listSessions).toHaveBeenCalledWith("agent-7", 100);
+      const oldButton = sent().at(-1).reply_markup.inline_keyboard[0][0].callback_data as string;
+      await gateway.handleUpdate(message(7, "/delete_session Auth design") as never);
+      expect(callbacks.listSessions).toHaveBeenLastCalledWith("agent-7", 100, undefined, "Auth design");
+      const buttons = sent().at(-1).reply_markup.inline_keyboard;
+      expect(buttons[0][0].text).toBe("Delete Auth");
+      await click(oldButton);
+      expect(callbacks.deleteSession).not.toHaveBeenCalled();
+      await click(buttons[1][0].callback_data);
+      expect(callbacks.deleteSession).toHaveBeenCalledWith("agent-7", "session-b");
+      await click(buttons[1][0].callback_data);
+      expect(callbacks.deleteSession).toHaveBeenCalledTimes(1);
+      expect(sent().some(payload => payload.text?.includes("Session deleted: Auth design"))).toBe(true);
+  });
+
+  it("keeps the filter on delete-list pagination and blocks deletion during an interaction", async () => {
+      const { gateway, callbacks, sent } = setup();
+      callbacks.listSessions.mockResolvedValueOnce({
+        data: Array.from({ length: 10 }, (_, index) => ({ id: `session-${index}`, title: "Auth" })),
+        cursor: { next: "next", previous: undefined }
+      }).mockResolvedValueOnce({ data: [{ id: "session-next", title: "Auth next" }] });
+      await gateway.handleUpdate(message(7, "/delete_session auth") as never);
+      const keyboard = sent().at(-1).reply_markup.inline_keyboard;
+      const click = async (data: string) => gateway.handleUpdate({
+        update_id: 2,
+        callback_query: {
+          id: "delete", from: { id: 123, is_bot: false },
+          message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } }, data
+        }
+      } as never);
+      callbacks.isProcessingInteraction.mockReturnValue(true);
+      await click(keyboard[0][0].callback_data);
+      expect(callbacks.deleteSession).not.toHaveBeenCalled();
+      callbacks.isProcessingInteraction.mockReturnValue(false);
+      await click(keyboard.at(-1)[0].callback_data);
+      expect(callbacks.listSessions).toHaveBeenLastCalledWith("agent-7", 100, "next", "auth");
+      expect(sent().at(-1).text).toContain("Auth next");
   });
 
   it("blocks session switching while a prompt turn or queued message is active", async () => {

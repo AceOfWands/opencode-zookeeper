@@ -170,6 +170,7 @@ Incoming messages in the owner's mapped private-chat topics are routed to the co
 
 Assistant replies support Telegram rich text by default. `TELEGRAM_MESSAGE_FORMAT_MODE=markdown` renders headings, bold, italics, strikethrough, inline/code blocks, links and lists. Set it to `raw` to send the original plain text without Telegram markup. Rendering failures fall back to plain text automatically.
 
+In an agent topic, `/delete_session` lists sessions with individual delete buttons. Add text, for example `/delete_session auth`, to filter by title. Deleting the selected session creates and selects a replacement first. Deletion is unavailable while an interaction is in progress or a question or permission is pending.
 
 
 OpenCode `question.asked` events are posted to the agent's topic with inline choice buttons. Tap an option to submit it; for multiple selections use the buttons, then tap Done. If an identity allows a custom answer, use Enter custom answer and reply to the question message. For text replies, listed choices can still be sent by label or number. For multiple questions, send one answer per line, and separate multiple selections with semicolons. The orchestrator submits these answers to the pending OpenCode question rather than treating them as a new prompt.

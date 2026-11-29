@@ -18,6 +18,7 @@ import {
   TELEGRAM_MESSAGE_MAX_LENGTH
 } from "./markdown.js";
 import { LRUCache } from "lru-cache";
+import { randomBytes } from "node:crypto";
 
 interface TelegramFile {
   file_id: string;
@@ -78,6 +79,7 @@ interface InteractionCallbacks {
   listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
   setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
   selectSession: (instanceId: string, sessionId: string) => Promise<{ id: string; title?: string }>;
+  deleteSession: (instanceId: string, sessionId: string) => Promise<{ id: string; title?: string } | undefined>;
   listSessions: (instanceId: string, limit?: number, cursor?: string, search?: string) => Promise<{
     data?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
     items?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
@@ -118,12 +120,15 @@ export class TelegramGateway {
   private readonly permissionWidgets = new Map<number, OpenCodePermissionRequest>();
   private readonly modelPageSize = 10;
   private readonly sessionPageSize = 10;
+  private readonly deletingSessions = new Set<string>();
   private readonly sessionCache = new LRUCache<string, {
     instanceId: string;
     sessions: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
     nextCursor?: string;
     previousCursor?: string;
     search?: string;
+    deleteWidgetId?: string;
+    deletedIds?: Set<string>;
   }>({ max: 100, ttl: 5 * 60 * 1000 });
   private readonly modelCacheTtlMs = 5 * 60 * 1000;
   private readonly modelCache = new LRUCache<string, CachedModelList>({
@@ -200,6 +205,7 @@ export class TelegramGateway {
         { command: "new_session", description: "Create a new OpenCode session for this agent" },
         { command: "list_sessions", description: "List sessions for this agent" },
         { command: "search_session", description: "Search sessions by title" },
+        { command: "delete_session", description: "Delete sessions, optionally filtering by title" },
         { command: "agent_oauth", description: "Manage provider OAuth" },
         { command: "reboot", description: "Reboot this agent" }
       ]
@@ -460,7 +466,7 @@ export class TelegramGateway {
   }
 
   private isSessionSwitchBlocked(topicId: string): boolean {
-    return this.promptQueues.has(topicId) || (this.pendingInteractionIds.get(topicId)?.size ?? 0) > 0;
+    return this.promptQueues.has(topicId) || this.deletingSessions.has(topicId) || (this.pendingInteractionIds.get(topicId)?.size ?? 0) > 0;
   }
 
   private async rejectSessionSwitch(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
@@ -676,6 +682,10 @@ export class TelegramGateway {
         input = [text, transcript].filter(Boolean).join("\n\n");
       }
       if (!input && !file) return;
+      if (this.deletingSessions.has(topicId)) {
+        await this.send(topicId, "A session deletion is in progress. Please try again shortly.");
+        return;
+      }
       if (question) {
         await this.callbacks.submitAnswer(question, String(message.from.id), input);
         this.endPendingInteraction(topicId, `question:${question.questionId}`);
@@ -905,6 +915,35 @@ export class TelegramGateway {
         logger.error({ err: error, topicId, instanceId: instance.id }, "Get current model failed");
         await this.send(topicId, "Could not get the current model. Check the orchestrator logs.");
       }
+    } else if (command === "/delete-session" || command === "/delete_session") {
+      const instance = topicId && this.registry.getByTopic(topicId);
+      if (!instance) {
+        await this.send(topicId, "Use this command in an agent topic.");
+        return;
+      }
+      const search = args.join(" ").trim();
+      if (search.length > 100) {
+        await this.send(topicId, "Search text is limited to 100 characters.");
+        return;
+      }
+      try {
+        const response = search
+          ? await this.callbacks.listSessions(instance.id, 100, undefined, search)
+          : await this.callbacks.listSessions(instance.id, 100);
+        this.sessionCache.set(topicId, {
+          instanceId: instance.id,
+          sessions: response.data ?? response.items ?? response.sessions ?? [],
+          nextCursor: response.cursor?.next,
+          previousCursor: response.cursor?.previous,
+          search: search || undefined,
+          deleteWidgetId: randomBytes(8).toString("hex"),
+          deletedIds: new Set()
+        });
+        await this.sendSessionPage(topicId, 0);
+      } catch (error) {
+        logger.error({ err: error, topicId, instanceId: instance.id, search }, "List OpenCode sessions for deletion failed");
+        await this.send(topicId, "Could not list sessions for deletion. Check the orchestrator logs.");
+      }
     } else if (command === "/search-session" || command === "/search_session") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {
@@ -1107,7 +1146,7 @@ export class TelegramGateway {
     const instance = this.registry.getByTopic(topicId);
     const cached = this.sessionCache.get(topicId);
     if (!instance || !cached || cached.instanceId !== instance.id) {
-      await this.send(topicId, "The session list expired. Run /list-sessions again.");
+      await this.send(topicId, "The session list expired. Run the command again.");
       return;
     }
     let start = page * this.sessionPageSize;
@@ -1152,16 +1191,21 @@ export class TelegramGateway {
       ? `Sessions matching "${cached.search}" (newest first, page ${page + 1})`
       : `Sessions (newest first, page ${page + 1})`;
     const text = `${heading}:\n${visible.map((session, index) =>
-      `${start + index + 1}. ${session.title?.trim() || "Untitled"}\n   ${session.id} — ${this.formatSessionTime(session)}`).join("\n")}`;
-    const keyboard: Array<Array<{ text: string; callback_data: string }>> = visible.map((session, index) => [{
-      text: `Select ${session.title?.trim().slice(0, 30) || `session ${start + index + 1}`}`,
-      callback_data: `asession:${page}:${index}`
-    }]);
+      `${start + index + 1}. ${session.title?.trim() || "Untitled"}${cached.deletedIds?.has(session.id) ? " (deleted)" : ""}\n   ${session.id} — ${this.formatSessionTime(session)}`).join("\n")}`;
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = visible.flatMap((session, index) =>
+      cached.deletedIds?.has(session.id) ? [] : [[{
+        text: `${cached.deleteWidgetId ? "Delete" : "Select"} ${session.title?.trim().slice(0, 30) || `session ${start + index + 1}`}`,
+        callback_data: cached.deleteWidgetId
+          ? `adelete_session:${cached.deleteWidgetId}:${page}:${index}`
+          : `asession:${page}:${index}`
+      }]]);
     if (start + visible.length < cached.sessions.length || cached.nextCursor) {
-      keyboard.push([{ text: "Load next page", callback_data: `alist_sessions:${page + 1}` }]);
+      keyboard.push([{ text: "Load next page", callback_data: cached.deleteWidgetId
+        ? `adelete_page:${cached.deleteWidgetId}:${page + 1}` : `alist_sessions:${page + 1}` }]);
     }
     if (page > 0) {
-      keyboard.push([{ text: "Previous page", callback_data: `alist_sessions:${page - 1}` }]);
+      keyboard.push([{ text: "Previous page", callback_data: cached.deleteWidgetId
+        ? `adelete_page:${cached.deleteWidgetId}:${page - 1}` : `alist_sessions:${page - 1}` }]);
     }
     if (keyboard.length) await this.sendWithKeyboard(topicId, text, keyboard);
     else await this.send(topicId, text);
@@ -1177,7 +1221,7 @@ export class TelegramGateway {
     }
     const instance = this.registry.getByTopic(topicId);
     const cached = this.sessionCache.get(topicId);
-    if (!instance || !cached || cached.instanceId !== instance.id) {
+    if (!instance || !cached || cached.instanceId !== instance.id || cached.deleteWidgetId) {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The session list expired. Run /list-sessions or /search-session again.", show_alert: true });
       return;
     }
@@ -1198,6 +1242,61 @@ export class TelegramGateway {
       logger.error({ err: error, topicId, instanceId: instance.id, sessionId: session.id }, "Select OpenCode session failed");
       await this.send(topicId, "Could not select that session. Check the orchestrator logs.");
     }
+  }
+
+  private async handleDeleteSessionCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+    const match = /^adelete_session:([a-f0-9]{16}):(\d+):(\d+)$/.exec(callback.data ?? "");
+    const cached = this.sessionCache.get(topicId);
+    const instance = this.registry.getByTopic(topicId);
+    const widgetId = match?.[1];
+    const page = Number(match?.[2]);
+    const index = Number(match?.[3]);
+    if (!match || !Number.isSafeInteger(page) ||
+        !Number.isSafeInteger(index) || index >= this.sessionPageSize ||
+        !cached || cached.deleteWidgetId !== widgetId || !instance || cached.instanceId !== instance.id) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This session list expired. Run /delete_session again.", show_alert: true });
+      return;
+    }
+    const session = cached.sessions[page * this.sessionPageSize + index];
+    if (!session || cached.deletedIds?.has(session.id)) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This session is no longer available.", show_alert: true });
+      return;
+    }
+    if (this.isSessionSwitchBlocked(topicId) || this.callbacks.isProcessingInteraction(instance.id)) {
+      await this.rejectSessionSwitch(callback, topicId);
+      return;
+    }
+    this.deletingSessions.add(topicId);
+    try {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Deleting session..." });
+      const replacement = await this.callbacks.deleteSession(instance.id, session.id);
+      cached.deletedIds?.add(session.id);
+      try {
+        await this.send(topicId, `Session deleted: ${session.title?.trim() || "Untitled"} — ${session.id}${replacement ? `\nNew session created and selected: ${replacement.id}` : ""}`);
+      } catch (error) {
+        logger.error({ err: error, topicId, instanceId: instance.id, sessionId: session.id }, "Session deleted but confirmation failed");
+      }
+    } catch (error) {
+      logger.error({ err: error, topicId, instanceId: instance.id, sessionId: session.id }, "Delete OpenCode session failed");
+      await this.send(topicId, "Could not delete that session. If it was active, a replacement may already have been selected. Check the orchestrator logs.");
+    } finally {
+      this.deletingSessions.delete(topicId);
+    }
+  }
+
+  private async handleDeleteSessionPageCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
+    const match = /^adelete_page:([a-f0-9]{16}):(\d+)$/.exec(callback.data ?? "");
+    const cached = this.sessionCache.get(topicId);
+    const instance = this.registry.getByTopic(topicId);
+    const widgetId = match?.[1];
+    const page = Number(match?.[2]);
+    if (!match || !Number.isSafeInteger(page) ||
+        !cached || cached.deleteWidgetId !== widgetId || !instance || cached.instanceId !== instance.id) {
+      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This session list expired. Run /delete_session again.", show_alert: true });
+      return;
+    }
+    await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Loading sessions..." });
+    await this.sendSessionPage(topicId, page);
   }
 
   private async handleSessionPageCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
@@ -1510,6 +1609,14 @@ export class TelegramGateway {
     }
     if (topicId && data?.startsWith("asession:")) {
       await this.handleSessionSelectCallback(callback, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("adelete_session:")) {
+      await this.handleDeleteSessionCallback(callback, topicId);
+      return;
+    }
+    if (topicId && data?.startsWith("adelete_page:")) {
+      await this.handleDeleteSessionPageCallback(callback, topicId);
       return;
     }
     if (topicId && data?.startsWith("alist_sessions:")) {
