@@ -1,5 +1,8 @@
 import type { TelegramCommandContext, TelegramCommandInput } from "./context.js";
-import { agentCreateCommand, identitiesCommand, modelCommand, rebootCommand, statusCommand } from "./agent.js";
+import {
+  agentCreateCommand, cancelCommand, createCommand, identitiesCommand,
+  modelCommand, newSessionCommand, rebootCommand, startCommand, statusCommand
+} from "./agent.js";
 import { helpCommand } from "./help.js";
 
 export interface TelegramCommand {
@@ -21,15 +24,15 @@ function command(name: string, aliases: string[], description: string): Telegram
 }
 
 export const TELEGRAM_COMMANDS: TelegramCommand[] = [
-  command("start", [], "Open the main menu"),
-  command("create", [], "Create a new agent"),
-  command("cancel", [], "Cancel agent creation"),
+  startCommand,
+  createCommand,
+  cancelCommand,
   identitiesCommand,
   agentCreateCommand,
   command("models", [], "List or search available models in an agent topic"),
   modelCommand,
   statusCommand,
-  command("new_session", ["new-session"], "Create a new OpenCode session for this agent"),
+  newSessionCommand,
   command("list_sessions", ["list-sessions"], "List sessions for this agent"),
   command("search_session", ["search-session"], "Search sessions by title"),
   command("delete_session", ["delete-session"], "Delete sessions, optionally filtering by title"),

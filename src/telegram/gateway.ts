@@ -20,8 +20,10 @@ import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput
 import { createTelegramCallbackRouter } from "./callbacks/register.js";
 import type { CallbackRouter } from "./callbacks/router.js";
 import { ExpiringCache } from "./state/expiring-cache.js";
+import { CreationWizard } from "./state/creation-wizard.js";
+import { NewSessionWizard, SESSION_SWITCH_BLOCKED_MESSAGE } from "./state/new-session-wizard.js";
 import { filterList, paginate } from "./ui/list.js";
-import { inlineButton, inlineKeyboard } from "./ui/keyboard.js";
+import { inlineButton } from "./ui/keyboard.js";
 import type { InlineKeyboard } from "./ui/keyboard.js";
 import { randomBytes } from "node:crypto";
 
@@ -114,13 +116,8 @@ export class TelegramGateway {
   private readonly modelCache = new ExpiringCache<string, CachedModelList>(100, 5 * 60 * 1000);
   private readonly callbackRouter: CallbackRouter<[TelegramCallbackQuery, string]>;
   private readonly commandContext: TelegramCommandContext;
-  private newSessionWizard?: { instanceId: string; topicId: string };
-  private creationWizard?: {
-    step: "identity" | "name" | "confirm";
-    identities: Array<{ id: string; name: string }>;
-    identityId?: string;
-    displayName?: string;
-  };
+  private readonly newSessionWizard: NewSessionWizard;
+  private readonly creationWizard: CreationWizard;
 
   constructor(
     private readonly registry: AgentRegistry,
@@ -135,10 +132,24 @@ export class TelegramGateway {
     private readonly callbacks: InteractionCallbacks,
     private readonly onDraftStopped?: (instanceId: string) => Promise<void>
   ) {
+    const transport = {
+      send: async (topicId: string | undefined, text: string, replyTo?: number) => { await this.send(topicId, text, replyTo); },
+      sendWithKeyboard: (topicId: string, text: string, keyboard: InlineKeyboard, replyTo?: number) =>
+        this.sendWithKeyboard(topicId, text, keyboard, replyTo),
+      api: <T>(method: string, payload: object) => this.api<T>(method, payload)
+    };
+    this.creationWizard = new CreationWizard({
+      ...transport,
+      catalog: this.catalog,
+      createAgent: (identityId, displayName) => this.createAgent(identityId, displayName)
+    });
+    this.newSessionWizard = new NewSessionWizard({
+      ...transport,
+      callbacks: this.callbacks,
+      isSessionSwitchBlocked: topicId => this.isSessionSwitchBlocked(topicId)
+    });
     this.commandContext = {
-      send: async (topicId, text, replyTo) => { await this.send(topicId, text, replyTo); },
-      sendWithKeyboard: (topicId, text, keyboard, replyTo) => this.sendWithKeyboard(topicId, text, keyboard, replyTo),
-      api: (method, payload) => this.api(method, payload),
+      ...transport,
       requireAgent: async topicId => {
         const instance = topicId ? this.registry.getByTopic(topicId) : undefined;
         if (!instance) await this.send(topicId, "Use this command in an agent topic.");
@@ -148,6 +159,8 @@ export class TelegramGateway {
       catalog: this.catalog,
       callbacks: this.callbacks,
       createAgent: (identityId, displayName) => this.createAgent(identityId, displayName),
+      creationWizard: this.creationWizard,
+      newSessionWizard: this.newSessionWizard,
       dispatch: (command, input) => this.executeCommand(command, input),
       formatHelp: formatTelegramHelp
     };
@@ -466,7 +479,7 @@ export class TelegramGateway {
   private async rejectSessionSwitch(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
     await this.api("answerCallbackQuery", {
       callback_query_id: callback.id,
-      text: "Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.",
+      text: SESSION_SWITCH_BLOCKED_MESSAGE,
       show_alert: true
     });
   }
@@ -651,12 +664,12 @@ export class TelegramGateway {
         await this.handleCommand(topicId, text);
         return;
       }
-      if (!topicId && this.creationWizard?.step === "name") {
-        await this.finishWizardName(text);
+      if (!topicId && this.creationWizard.isNaming()) {
+        await this.creationWizard.finishName(text);
         return;
       }
-      if (topicId && this.newSessionWizard?.topicId === topicId) {
-        await this.finishNewSessionName(topicId, text);
+      if (topicId && this.newSessionWizard.hasTopic(topicId)) {
+        await this.newSessionWizard.finish(topicId, text);
         return;
       }
       if (!topicId) return;
@@ -862,16 +875,7 @@ export class TelegramGateway {
 
   private async executeCommand(name: string, { topicId, args }: TelegramCommandInput): Promise<void> {
     const command = `/${name}`;
-    if (command === "/start") {
-      await this.showMainMenu(topicId);
-    } else if (command === "/create" || command === "/cancel") {
-      if (command === "/cancel") {
-        this.creationWizard = undefined;
-        await this.send(topicId, "Agent creation cancelled.");
-        return;
-      }
-      await this.startCreationWizard();
-    } else if (command === "/delete-session" || command === "/delete_session") {
+    if (command === "/delete-session" || command === "/delete_session") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {
         await this.send(topicId, "Use this command in an agent topic.");
@@ -954,26 +958,6 @@ export class TelegramGateway {
         logger.error({ err: error, topicId, instanceId: instance.id }, "List OpenCode sessions failed");
         await this.send(topicId, "Could not list sessions. Check the orchestrator logs.");
       }
-    } else if (command === "/new-session" || command === "/new_session") {
-      const instance = topicId && this.registry.getByTopic(topicId);
-      if (!instance) {
-        await this.send(topicId, "Use this command in an agent topic.");
-        return;
-      }
-      if (args.length !== 0) {
-        await this.send(topicId, "Usage: /new-session");
-        return;
-      }
-      if (topicId && this.isSessionSwitchBlocked(topicId)) {
-        await this.send(topicId, "Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.");
-        return;
-      }
-      this.newSessionWizard = { instanceId: instance.id, topicId };
-      await this.sendWithKeyboard(
-        topicId,
-        "How should the current session be named before creating a new one? Send a name (1-100 characters), or skip.",
-        [[{ text: "Skip", callback_data: "ans_skip" }]]
-      );
     } else if (command === "/models") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {
@@ -1032,44 +1016,6 @@ export class TelegramGateway {
     } else {
       await this.send(topicId, "Unknown command.");
     }
-  }
-
-  private async showMainMenu(topicId: string | undefined): Promise<void> {
-    await this.api("sendMessage", {
-      chat_id: config.TELEGRAM_OWNER_USER_ID,
-      ...(topicId ? { message_thread_id: Number(topicId) } : {}),
-      text: "OpenCode Agent Manager\n\nChoose a command:",
-      reply_markup: {
-        inline_keyboard: inlineKeyboard(
-          [inlineButton("Create agent", "menu_create")],
-          [inlineButton("List identities", "menu_identities")],
-          [inlineButton("Provider OAuth", "menu_oauth")]
-        )
-      }
-    });
-  }
-
-  private async startCreationWizard(): Promise<void> {
-    const identities = await this.catalog.list();
-    if (identities.length === 0) {
-      await this.send(undefined, "No valid identities are available. Add an identity in the catalog first.");
-      this.creationWizard = undefined;
-      return;
-    }
-    this.creationWizard = {
-      step: "identity",
-      identities: identities.map(identity => ({ id: identity.id, name: identity.name })).slice(0, 100)
-    };
-    await this.api("sendMessage", {
-      chat_id: config.TELEGRAM_OWNER_USER_ID,
-      text: "Create a new agent\n\nChoose an identity:",
-      reply_markup: {
-        inline_keyboard: this.creationWizard.identities.map((identity, index) => [{
-          text: `${identity.name} (${identity.id})`.slice(0, 64),
-          callback_data: `ac_identity:${index}`
-        }])
-      }
-    });
   }
 
   private formatSessionTime(session: { createdAt?: string | number; time?: { created?: number } }): string {
@@ -1245,59 +1191,6 @@ export class TelegramGateway {
     }
     await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Loading sessions..." });
     await this.sendSessionPage(topicId, page);
-  }
-
-  private async finishNewSessionName(topicId: string, text: string): Promise<void> {
-    const wizard = this.newSessionWizard;
-    if (!wizard || wizard.topicId !== topicId) return;
-    const title = text.trim();
-    if (!title) {
-      await this.send(topicId, "Enter a session name of 1-100 characters, or use Skip.");
-      return;
-    }
-    if (title.length > 100) {
-      await this.send(topicId, "Session names are limited to 100 characters.");
-      return;
-    }
-    await this.completeNewSession(wizard.instanceId, topicId, title);
-  }
-
-  private async completeNewSession(instanceId: string, topicId: string, oldSessionTitle?: string): Promise<void> {
-    if (this.isSessionSwitchBlocked(topicId)) {
-      await this.send(topicId, "Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.");
-      return;
-    }
-    this.newSessionWizard = undefined;
-    try {
-      const session = await this.callbacks.createNewSession(instanceId, oldSessionTitle);
-      await this.send(topicId, `New session created and selected: ${session.id}${session.title ? ` - ${session.title}` : ""}${oldSessionTitle ? `\nPrevious session renamed: ${oldSessionTitle}` : ""}`);
-    } catch (error) {
-      logger.error({ err: error, topicId, instanceId }, "Create new OpenCode session failed");
-      await this.send(topicId, "Could not create a new session. Check the orchestrator logs.");
-    }
-  }
-
-  private async finishWizardName(text: string): Promise<void> {
-    const wizard = this.creationWizard;
-    if (!wizard?.identityId) return;
-    const displayName = text.trim();
-    if (!displayName || displayName.length > 60) {
-      await this.send(undefined, "Enter an agent name of 1-60 characters, or /cancel to stop.");
-      return;
-    }
-    wizard.displayName = displayName;
-    wizard.step = "confirm";
-    const identity = wizard.identities.find(candidate => candidate.id === wizard.identityId);
-    await this.api("sendMessage", {
-      chat_id: config.TELEGRAM_OWNER_USER_ID,
-      text: `Create agent\n\nIdentity: ${identity?.name ?? wizard.identityId} (${wizard.identityId})\nName: ${displayName}`,
-      reply_markup: {
-        inline_keyboard: [[
-          { text: "Create agent", callback_data: "ac_confirm" },
-          { text: "Cancel", callback_data: "ac_cancel" }
-        ]]
-      }
-    });
   }
 
     private async handleQuestionOptionCallback(callback: TelegramCallbackQuery, topicId: string): Promise<void> {
@@ -1529,23 +1422,13 @@ export class TelegramGateway {
       ? undefined
       : String(callback.message.message_thread_id);
     if (topicId && data === "ans_skip") {
-      const wizard = this.newSessionWizard;
-      if (!wizard || wizard.topicId !== topicId) {
-        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This request expired.", show_alert: true });
-        return;
-      }
-      if (this.isSessionSwitchBlocked(topicId)) {
-        await this.rejectSessionSwitch(callback, topicId);
-        return;
-      }
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Skipping session name..." });
-      await this.completeNewSession(wizard.instanceId, topicId);
+      await this.newSessionWizard.skip(topicId, callback.id);
       return;
     }
     if (topicId && data && await this.callbackRouter.dispatch(data, callback, topicId)) return;
     if (data === "menu_create") {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id });
-      await this.startCreationWizard();
+      await this.creationWizard.start();
       return;
     }
     if (data === "menu_identities") {
@@ -1571,44 +1454,15 @@ export class TelegramGateway {
       return;
     }
     if (data?.startsWith("ac_identity:")) {
-      const index = Number(data.slice("ac_identity:".length));
-      const wizard = this.creationWizard;
-      const identity = wizard?.identities[index];
-      if (!identity) {
-        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The identity selection expired.", show_alert: true });
-        return;
-      }
-      this.creationWizard = {
-        step: "name",
-        identities: wizard.identities,
-        identityId: identity.id
-      };
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: `Selected ${identity.name}` });
-      await this.send(undefined, `Enter the name for the new ${identity.name} agent. Example: Alex\n\nSend /cancel to stop.`);
+      await this.creationWizard.selectIdentity(Number(data.slice("ac_identity:".length)), callback.id);
       return;
     }
     if (data === "ac_cancel") {
-      this.creationWizard = undefined;
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Cancelled" });
-      await this.send(undefined, "Agent creation cancelled.");
+      await this.creationWizard.cancel(undefined, callback.id);
       return;
     }
     if (data === "ac_confirm") {
-      const wizard = this.creationWizard;
-      if (wizard?.step !== "confirm" || !wizard.identityId || !wizard.displayName) {
-        await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The creation request expired.", show_alert: true });
-        return;
-      }
-      await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Creating agent..." });
-      await this.send(undefined, `Creating ${wizard.displayName}...`);
-      try {
-        const instance = await this.createAgent(wizard.identityId, wizard.displayName);
-        this.creationWizard = undefined;
-        await this.send(undefined, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
-      } catch (error) {
-        logger.error({ err: error, identityId: wizard.identityId, displayName: wizard.displayName }, "Telegram guided agent creation failed");
-        await this.send(undefined, "Could not create the agent. Check the identity and orchestrator logs.");
-      }
+      await this.creationWizard.confirm(callback.id);
       return;
     }
     await this.api("answerCallbackQuery", { callback_query_id: callback.id });

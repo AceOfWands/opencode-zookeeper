@@ -497,6 +497,31 @@ describe("Telegram private topics", () => {
     }));
   });
 
+  it("keeps the session wizard active when its skip button is blocked by a pending question", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/new_session"));
+    await gateway.postQuestion("7", "Agent", {
+      id: "question-blocked", sessionID: "session",
+      questions: [{ question: "Continue?", options: [{ label: "Yes" }], custom: false }]
+    });
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "skip-blocked", from: { id: 123, is_bot: false },
+        message: { message_id: 501, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "ans_skip"
+      }
+    });
+    expect(sent()).toContainEqual(expect.objectContaining({
+      callback_query_id: "skip-blocked",
+      text: "Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.",
+      show_alert: true
+    }));
+    await gateway.handleUpdate(message(7, "Old session"));
+    expect(sent().at(-1).text).toBe("Session switching is unavailable while this agent has an active turn, queued message, or pending question/permission.");
+    expect(callbacks.createNewSession).not.toHaveBeenCalled();
+  });
+
   it("creates and selects a new session for the agent topic", async () => {
     const { gateway, callbacks, sent } = setup();
 
@@ -979,6 +1004,27 @@ describe("Telegram private topics", () => {
       }
     } as never);
     expect(createAgent).toHaveBeenCalledWith("software-architect", "Alex");
+  });
+
+  it("shares creation state between the menu, name messages and cancel callback", async () => {
+    const { gateway, catalog, createAgent, sent } = setup();
+    catalog.list.mockResolvedValue([{ id: "test", name: "Test", version: "1" }]);
+    const click = async (data: string) => gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: data, from: { id: 123, is_bot: false },
+        message: { message_id: 501, chat: { id: 123, type: "private" } }, data
+      }
+    });
+    await click("menu_create");
+    await click("ac_identity:0");
+    await gateway.handleUpdate(message(7, " Alex ", { message_thread_id: undefined }));
+    await click("ac_cancel");
+    await click("ac_confirm");
+    expect(createAgent).not.toHaveBeenCalled();
+    expect(sent()).toContainEqual(expect.objectContaining({
+      callback_query_id: "ac_confirm", text: "The creation request expired.", show_alert: true
+    }));
   });
 
   it("routes only the configured owner in the correct private topic", async () => {

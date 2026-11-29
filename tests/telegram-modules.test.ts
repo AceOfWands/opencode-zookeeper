@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { CallbackRouter } from "../src/telegram/callbacks/router.js";
 import { ExpiringCache } from "../src/telegram/state/expiring-cache.js";
 import { filterList, paginate } from "../src/telegram/ui/list.js";
-import { agentCreate, identities, model, reboot, status } from "../src/telegram/commands/agent.js";
+import { agentCreate, cancel, create, identities, model, newSession, reboot, status } from "../src/telegram/commands/agent.js";
 import { help } from "../src/telegram/commands/help.js";
+import { CreationWizard } from "../src/telegram/state/creation-wizard.js";
+import { NewSessionWizard, SESSION_SWITCH_BLOCKED_MESSAGE } from "../src/telegram/state/new-session-wizard.js";
 import type { AgentInstance } from "../src/types.js";
 
 describe("Telegram reusable modules", () => {
@@ -131,6 +133,30 @@ describe("Telegram reusable modules", () => {
       await help(ctx, { topicId: "7", args: [], text: "/help" });
       expect(ctx.send).toHaveBeenCalledWith("7", "Available commands:\n/example - Example");
     });
+
+    it("starts and cancels creation using the injected wizard", async () => {
+      const ctx = { creationWizard: { start: vi.fn(async () => {}), cancel: vi.fn(async () => {}) } };
+      await create(ctx);
+      await cancel(ctx, { topicId: "7", args: [], text: "/cancel" });
+      expect(ctx.creationWizard.start).toHaveBeenCalledOnce();
+      expect(ctx.creationWizard.cancel).toHaveBeenCalledWith("7");
+    });
+
+    it("validates new-session input before starting the injected wizard", async () => {
+      const ctx = {
+        send: vi.fn(async () => {}),
+        requireAgent: vi.fn(async (): Promise<AgentInstance | undefined> => instance),
+        newSessionWizard: { start: vi.fn(async () => {}) }
+      };
+      await newSession(ctx, { topicId: "7", args: ["extra"], text: "/new-session extra" });
+      expect(ctx.send).toHaveBeenCalledWith("7", "Usage: /new-session");
+      expect(ctx.newSessionWizard.start).not.toHaveBeenCalled();
+      ctx.requireAgent.mockResolvedValueOnce(undefined);
+      await newSession(ctx, { topicId: "7", args: [], text: "/new-session" });
+      expect(ctx.newSessionWizard.start).not.toHaveBeenCalled();
+      await newSession(ctx, { topicId: "7", args: [], text: "/new_session" });
+      expect(ctx.newSessionWizard.start).toHaveBeenCalledWith("agent-1", "7");
+    });
   });
 
   it("expires cached interactive lists after the configured TTL", async () => {
@@ -140,6 +166,139 @@ describe("Telegram reusable modules", () => {
 
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(cache.get("topic-1")).toBeUndefined();
+  });
+
+  describe("Telegram wizard state", () => {
+    const instance: AgentInstance = {
+      id: "agent-1", identityId: "identity", identityVersion: "1",
+      displayName: "Agent", status: "running", containerName: "container", createdAt: "2026-01-01"
+    };
+
+    it("keeps creation state across validation and retries, then expires confirmation", async () => {
+      const ctx = {
+        send: vi.fn(async (_topicId: string | undefined, _text: string) => {}),
+        api: vi.fn(async (_method: string, _payload: object) => ({})),
+        catalog: { list: vi.fn(async () => [{ id: "identity", name: "Identity", version: "1" }]) },
+        createAgent: vi.fn(async () => instance)
+      };
+      const wizard = new CreationWizard(ctx);
+      await wizard.start();
+      await wizard.selectIdentity(10, "bad");
+      expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+        callback_query_id: "bad", text: "The identity selection expired.", show_alert: true
+      });
+      await wizard.selectIdentity(0, "select");
+      await wizard.finishName("a".repeat(61));
+      expect(wizard.isNaming()).toBe(true);
+      expect(ctx.send).toHaveBeenLastCalledWith(undefined, "Enter an agent name of 1-60 characters, or /cancel to stop.");
+      await wizard.finishName(" Alex ");
+      ctx.createAgent.mockRejectedValueOnce(new Error("failure"));
+      await wizard.confirm("first");
+      expect(ctx.send).toHaveBeenLastCalledWith(undefined, "Could not create the agent. Check the identity and orchestrator logs.");
+      await wizard.confirm("retry");
+      expect(ctx.createAgent).toHaveBeenLastCalledWith("identity", "Alex");
+      await wizard.confirm("expired");
+      expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+        callback_query_id: "expired", text: "The creation request expired.", show_alert: true
+      });
+    });
+
+    it("cancels the shared creation state and rejects stale identity buttons", async () => {
+      const ctx = {
+        send: vi.fn(async (_topicId: string | undefined, _text: string) => {}),
+        api: vi.fn(async (_method: string, _payload: object) => ({})),
+        catalog: { list: vi.fn(async () => [{ id: "identity", name: "Identity", version: "1" }]) },
+        createAgent: vi.fn(async () => instance)
+      };
+      const wizard = new CreationWizard(ctx);
+      await wizard.start();
+      await wizard.selectIdentity(0, "select");
+      await wizard.cancel(undefined, "cancel");
+      expect(wizard.isNaming()).toBe(false);
+      expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", { callback_query_id: "cancel", text: "Cancelled" });
+      await wizard.selectIdentity(0, "stale");
+      expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+        callback_query_id: "stale", text: "The identity selection expired.", show_alert: true
+      });
+    });
+
+    it("limits identity choices to 100 and clears a previous wizard when the catalog becomes empty", async () => {
+      const ctx = {
+        send: vi.fn(async (_topicId: string | undefined, _text: string) => {}),
+        api: vi.fn(async (_method: string, _payload: object) => ({})),
+        catalog: { list: vi.fn(async () => Array.from({ length: 101 }, (_, index) => ({
+          id: `identity-${index}`, name: `Identity ${index}`, version: "1"
+        }))) },
+        createAgent: vi.fn(async () => instance)
+      };
+      const wizard = new CreationWizard(ctx);
+      await wizard.start();
+      await wizard.selectIdentity(100, "too-far");
+      expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+        callback_query_id: "too-far", text: "The identity selection expired.", show_alert: true
+      });
+      await wizard.selectIdentity(99, "last");
+      expect(wizard.isNaming()).toBe(true);
+      ctx.catalog.list.mockResolvedValueOnce([]);
+      await wizard.start();
+      expect(ctx.send).toHaveBeenLastCalledWith(undefined, "No valid identities are available. Add an identity in the catalog first.");
+      expect(wizard.isNaming()).toBe(false);
+      await wizard.selectIdentity(99, "stale");
+      expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+        callback_query_id: "stale", text: "The identity selection expired.", show_alert: true
+      });
+    });
+
+    it("retains a new-session wizard through invalid names and a temporary switch block", async () => {
+      const ctx = {
+        send: vi.fn(async (_topicId: string | undefined, _text: string) => {}),
+        sendWithKeyboard: vi.fn(async () => 1),
+        api: vi.fn(async (_method: string, _payload: object) => ({})),
+        callbacks: { createNewSession: vi.fn(async () => ({ id: "new", title: "Title" })) },
+        isSessionSwitchBlocked: vi.fn(() => false)
+      };
+      const wizard = new NewSessionWizard(ctx);
+      await wizard.start("agent-1", "7");
+      await wizard.finish("7", " ");
+      await wizard.finish("7", "a".repeat(101));
+      ctx.isSessionSwitchBlocked.mockReturnValueOnce(true);
+      await wizard.finish("7", "Name");
+      expect(ctx.send).toHaveBeenLastCalledWith("7", SESSION_SWITCH_BLOCKED_MESSAGE);
+      expect(wizard.hasTopic("7")).toBe(true);
+      expect(ctx.callbacks.createNewSession).not.toHaveBeenCalled();
+      await wizard.finish("7", "  Name  ");
+      expect(ctx.callbacks.createNewSession).toHaveBeenCalledWith("agent-1", "Name");
+      expect(wizard.hasTopic("7")).toBe(false);
+      expect(ctx.send).toHaveBeenLastCalledWith("7", "New session created and selected: new - Title\nPrevious session renamed: Name");
+    });
+
+    it("expires mismatched skip buttons and rechecks the switch guard after answering", async () => {
+      const ctx = {
+        send: vi.fn(async (_topicId: string | undefined, _text: string) => {}),
+        sendWithKeyboard: vi.fn(async () => 1),
+        api: vi.fn(async (_method: string, _payload: object) => ({})),
+        callbacks: { createNewSession: vi.fn(async () => ({ id: "new" })) },
+        isSessionSwitchBlocked: vi.fn(() => false)
+      };
+      const wizard = new NewSessionWizard(ctx);
+      await wizard.start("agent-1", "7");
+      await wizard.skip("8", "wrong-topic");
+      expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+        callback_query_id: "wrong-topic", text: "This request expired.", show_alert: true
+      });
+      ctx.isSessionSwitchBlocked.mockReturnValueOnce(true);
+      await wizard.skip("7", "blocked");
+      expect(ctx.api).toHaveBeenLastCalledWith("answerCallbackQuery", {
+        callback_query_id: "blocked", text: SESSION_SWITCH_BLOCKED_MESSAGE, show_alert: true
+      });
+      ctx.isSessionSwitchBlocked.mockReturnValueOnce(false).mockReturnValueOnce(true);
+      await wizard.skip("7", "racing");
+      expect(ctx.send).toHaveBeenLastCalledWith("7", SESSION_SWITCH_BLOCKED_MESSAGE);
+      expect(ctx.callbacks.createNewSession).not.toHaveBeenCalled();
+      await wizard.skip("7", "retry");
+      expect(ctx.callbacks.createNewSession).toHaveBeenCalledWith("agent-1", undefined);
+      expect(wizard.hasTopic("7")).toBe(false);
+    });
   });
 
   it("shares query filtering and page slicing for interactive lists", () => {
