@@ -62,11 +62,15 @@ function setup() {
     restartAgent: vi.fn(async () => {}),
     isProcessingInteraction: vi.fn(() => false)
   };
-  const gateway = new TelegramGateway(registry as never, { list: vi.fn().mockResolvedValue([]) } as never,
-    onMessage, vi.fn() as never, callbacks);
+  const catalog = { list: vi.fn().mockResolvedValue([]) };
+  const createAgent = vi.fn().mockResolvedValue({
+    id: "agent-new", displayName: "New Agent", identityId: "test", identityVersion: "1"
+  });
+  const gateway = new TelegramGateway(registry as never, catalog as never,
+    onMessage, createAgent, callbacks);
   const sent = () => fetchMock.mock.calls.map(([, options]) =>
     options?.body instanceof FormData ? options.body : JSON.parse(String(options?.body)));
-  return { gateway, registry, onMessage, callbacks, fetchMock, sent };
+  return { gateway, registry, catalog, createAgent, onMessage, callbacks, fetchMock, sent };
 }
 
 beforeEach(() => {
@@ -260,6 +264,92 @@ describe("Telegram private topics", () => {
       && payload.text.includes("/search-session")
     )).toBe(true);
     expect(callbacks.listSessions).toHaveBeenCalledWith("agent-7", 100);
+  });
+
+  it.each([
+    "/status", "/reboot", "/model", "/models", "/new_session",
+    "/list_sessions", "/search_session query", "/delete_session", "/agent_oauth providers"
+  ])("rejects %s outside an agent topic", async command => {
+    const { gateway, sent } = setup();
+    await gateway.handleUpdate(message(99, command));
+    await gateway.handleUpdate(message(7, command, { message_thread_id: undefined }));
+    expect(sent().map(payload => payload.text)).toEqual([
+      "Use this command in an agent topic.", "Use this command in an agent topic."
+    ]);
+  });
+
+  it.each([
+    ["/status extra", "Usage: /status"],
+    ["/reboot extra", "Usage: /reboot"],
+    ["/model extra", "Usage: /model"],
+    ["/new_session extra", "Usage: /new-session"],
+    ["/list_sessions extra", "Usage: /list-sessions"],
+    ["/search_session", "Usage: /search-session QUERY"],
+    ["/models set invalid", "Usage: /models set <provider>/<model-id>"],
+    ["/agent_oauth", "Usage: /agent_oauth providers | authorize <provider-id> | callback <provider-id> [code]"],
+    ["/agent_create INVALID Name", "Usage: /agent_create <identity-id> <agent name> (name: 1-60 characters)."]
+  ])("reports usage for %s", async (command, expected) => {
+    const { gateway, sent } = setup();
+    config.TELEGRAM_MESSAGE_FORMAT_MODE = "plain";
+    await gateway.handleUpdate(message(7, command));
+    expect(sent().at(-1).text).toBe(expected);
+  });
+
+  it.each([
+    ["getCurrentModel", "/model", "Could not get the current model. Check the orchestrator logs."],
+    ["restartAgent", "/reboot", "Could not reboot the agent. Check the orchestrator logs."],
+    ["listSessions", "/list_sessions", "Could not list sessions. Check the orchestrator logs."],
+    ["listSessions", "/search_session query", "Could not search sessions. Check the orchestrator logs."],
+    ["listSessions", "/delete_session", "Could not list sessions for deletion. Check the orchestrator logs."],
+    ["setModel", "/models set provider/model", "Could not set the model. Check the orchestrator logs."],
+    ["listModels", "/models", "I could not process that message. Please check the format and orchestrator logs."],
+    ["listProviderAuth", "/agent_oauth providers", "I could not process that message. Please check the format and orchestrator logs."]
+  ] as const)("reports callback failures for %s via %s", async (callback, command, expected) => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks[callback].mockRejectedValueOnce(new Error("failure"));
+    await gateway.handleUpdate(message(7, command));
+    expect(sent().at(-1).text).toBe(expected);
+  });
+
+  it("preserves bot suffixes, aliases, and argument parsing", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/status@mybot"));
+    await gateway.handleUpdate(message(7, "/search-session@mybot   two   words "));
+    expect(sent()[0].text).toBe("Agent: Agent\nRuntime status: running\nOrchestrator interaction: none");
+    expect(callbacks.listSessions).toHaveBeenCalledWith("agent-7", 100, undefined, "two words");
+  });
+
+  it("allows identities, explicit creation, cancellation and help outside topics", async () => {
+    const { gateway, catalog, createAgent, sent } = setup();
+    catalog.list.mockResolvedValue([{ id: "test", name: "Test", version: "1" }]);
+    for (const command of ["/identities", "/agent_create test New Agent", "/cancel", "/help"]) {
+      await gateway.handleUpdate(message(7, command, { message_thread_id: undefined }));
+    }
+    expect(createAgent).toHaveBeenCalledWith("test", "New Agent");
+    expect(sent().map(payload => payload.text)).toEqual([
+      "Available identities:\ntest - Test (v1)",
+      "Creating New Agent...",
+      "Created New Agent (test@1).",
+      "Agent creation cancelled.",
+      expect.stringContaining("Available commands:")
+    ]);
+  });
+
+  it("executes provider OAuth operations", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.listProviderAuth.mockResolvedValue({
+      providers: [{ id: "p", name: "Provider" }], connected: ["p"], oauthProviders: ["p"]
+    });
+    callbacks.authorizeProviderOAuth.mockResolvedValue({ url: "https://example.com" });
+    await gateway.handleUpdate(message(7, "/agent_oauth providers"));
+    await gateway.handleUpdate(message(7, "/agent_oauth authorize p"));
+    await gateway.handleUpdate(message(7, "/agent_oauth callback p code"));
+    expect(callbacks.authorizeProviderOAuth).toHaveBeenCalledWith("agent-7", "p");
+    expect(callbacks.completeProviderOAuth).toHaveBeenCalledWith("agent-7", "p", "code");
+    expect(sent().map(payload => payload.text)).toEqual([
+      "p - Provider (connected) (OAuth)", JSON.stringify({ url: "https://example.com" }, null, 2),
+      "Provider OAuth completed."
+    ]);
   });
 
   it("reboots the agent associated with its Telegram topic", async () => {
