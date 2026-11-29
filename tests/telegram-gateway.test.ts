@@ -367,6 +367,25 @@ describe("Telegram private topics", () => {
     ]);
   });
 
+  it("lists identities from the main menu without sending into the callback topic", async () => {
+    const { gateway, catalog, sent } = setup();
+    catalog.list.mockResolvedValue([{ id: "test", name: "Test", version: "1" }]);
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "menu-identities",
+        from: { id: 123, is_bot: false },
+        message: { message_id: 10, message_thread_id: 7, chat: { id: 123, type: "private" } },
+        data: "menu_identities"
+      }
+    });
+    expect(sent()).toEqual([
+      expect.objectContaining({ callback_query_id: "menu-identities" }),
+      expect.objectContaining({ text: "Available identities:\ntest - Test (v1)" })
+    ]);
+    expect(sent()[1]).not.toHaveProperty("message_thread_id");
+  });
+
   it("executes provider OAuth operations", async () => {
     const { gateway, callbacks, sent } = setup();
     callbacks.listProviderAuth.mockResolvedValue({

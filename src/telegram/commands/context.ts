@@ -46,5 +46,5 @@ export interface TelegramCommandContext {
   callbacks: InteractionCallbacks;
   createAgent(identityId: string, displayName: string): Promise<AgentInstance>;
   dispatch(command: string, input: TelegramCommandInput): Promise<void>;
-  showHelp(topicId: string | undefined): Promise<void>;
+  formatHelp(): string;
 }

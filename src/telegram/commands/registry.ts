@@ -1,5 +1,6 @@
 import type { TelegramCommandContext, TelegramCommandInput } from "./context.js";
-import { modelCommand, rebootCommand, statusCommand } from "./agent.js";
+import { agentCreateCommand, identitiesCommand, modelCommand, rebootCommand, statusCommand } from "./agent.js";
+import { helpCommand } from "./help.js";
 
 export interface TelegramCommand {
   name: string;
@@ -23,8 +24,8 @@ export const TELEGRAM_COMMANDS: TelegramCommand[] = [
   command("start", [], "Open the main menu"),
   command("create", [], "Create a new agent"),
   command("cancel", [], "Cancel agent creation"),
-  command("identities", [], "List available identities"),
-  command("agent_create", [], "Create an agent with explicit arguments"),
+  identitiesCommand,
+  agentCreateCommand,
   command("models", [], "List or search available models in an agent topic"),
   modelCommand,
   statusCommand,
@@ -34,12 +35,7 @@ export const TELEGRAM_COMMANDS: TelegramCommand[] = [
   command("delete_session", ["delete-session"], "Delete sessions, optionally filtering by title"),
   command("agent_oauth", [], "Manage provider OAuth"),
   rebootCommand,
-  {
-    name: "help",
-    aliases: [],
-    description: "Show available commands",
-    handler: (context, input) => context.showHelp(input.topicId)
-  }
+  helpCommand
 ];
 
 export function findTelegramCommand(name: string): TelegramCommand | undefined {

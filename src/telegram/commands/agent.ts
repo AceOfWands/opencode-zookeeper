@@ -5,6 +5,41 @@ import type { TelegramCommand } from "./registry.js";
 type AgentCommandContext = Pick<TelegramCommandContext, "send" | "requireAgent"> & {
   callbacks: Pick<InteractionCallbacks, "isProcessingInteraction" | "getCurrentModel" | "restartAgent">;
 };
+type IdentityCommandContext = Pick<TelegramCommandContext, "send"> & {
+  catalog: Pick<TelegramCommandContext["catalog"], "list">;
+};
+
+export async function sendIdentities(
+  context: IdentityCommandContext,
+  topicId: string | undefined
+): Promise<void> {
+  const identities = await context.catalog.list();
+  await context.send(topicId, identities.length
+    ? `Available identities:\n${identities.map(identity => `${identity.id} - ${identity.name} (v${identity.version})`).join("\n")}`
+    : "No valid identities are available.");
+}
+
+export async function identities(
+  context: IdentityCommandContext,
+  { topicId }: TelegramCommandInput
+): Promise<void> {
+  await sendIdentities(context, topicId);
+}
+
+export async function agentCreate(
+  context: Pick<TelegramCommandContext, "send" | "createAgent">,
+  { topicId, args }: TelegramCommandInput
+): Promise<void> {
+  const [identityId, ...name] = args;
+  const displayName = name.join(" ").trim();
+  if (!identityId || !/^[a-z0-9][a-z0-9-]*$/.test(identityId) || !displayName || displayName.length > 60) {
+    await context.send(topicId, "Usage: /agent_create <identity-id> <agent name> (name: 1-60 characters).");
+    return;
+  }
+  await context.send(topicId, `Creating ${displayName}...`);
+  const instance = await context.createAgent(identityId, displayName);
+  await context.send(topicId, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
+}
 
 export async function status(context: AgentCommandContext, { topicId, args }: TelegramCommandInput): Promise<void> {
   const instance = await context.requireAgent(topicId);
@@ -53,6 +88,12 @@ export async function reboot(context: AgentCommandContext, { topicId, args }: Te
 
 export const modelCommand: TelegramCommand = {
   name: "model", aliases: [], description: "Show the current model in an agent topic", handler: model
+};
+export const identitiesCommand: TelegramCommand = {
+  name: "identities", aliases: [], description: "List available identities", handler: identities
+};
+export const agentCreateCommand: TelegramCommand = {
+  name: "agent_create", aliases: [], description: "Create an agent with explicit arguments", handler: agentCreate
 };
 export const statusCommand: TelegramCommand = {
   name: "status", aliases: [], description: "Show the agent status in its topic", handler: status

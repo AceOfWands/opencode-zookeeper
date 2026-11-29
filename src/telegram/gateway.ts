@@ -15,6 +15,7 @@ import {
   TELEGRAM_MESSAGE_MAX_LENGTH
 } from "./markdown.js";
 import { findTelegramCommand, formatTelegramHelp, getTelegramCommandDescriptions } from "./commands/registry.js";
+import { sendIdentities } from "./commands/agent.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./commands/context.js";
 import { createTelegramCallbackRouter } from "./callbacks/register.js";
 import type { CallbackRouter } from "./callbacks/router.js";
@@ -148,7 +149,7 @@ export class TelegramGateway {
       callbacks: this.callbacks,
       createAgent: (identityId, displayName) => this.createAgent(identityId, displayName),
       dispatch: (command, input) => this.executeCommand(command, input),
-      showHelp: async topicId => { await this.send(topicId, `Available commands:\n${formatTelegramHelp()}`); }
+      formatHelp: formatTelegramHelp
     };
     if (config.TRANSCRIPTION_API_KEY && config.TRANSCRIPTION_API_BASE_URL) {
       this.audioTranscriber = new AudioTranscriber(config.TRANSCRIPTION_API_BASE_URL, config.TRANSCRIPTION_API_KEY, config.TRANSCRIPTION_MODEL);
@@ -870,19 +871,6 @@ export class TelegramGateway {
         return;
       }
       await this.startCreationWizard();
-    } else if (command === "/identities") {
-      const identities = await this.catalog.list();
-      await this.send(topicId, identities.length ? `Available identities:\n${identities.map(identity => `${identity.id} - ${identity.name} (v${identity.version})`).join("\n")}` : "No valid identities are available.");
-    } else if (command === "/agent_create") {
-      const [identityId, ...name] = args;
-      const displayName = name.join(" ").trim();
-      if (!identityId || !/^[a-z0-9][a-z0-9-]*$/.test(identityId) || !displayName || displayName.length > 60) {
-        await this.send(topicId, "Usage: /agent_create <identity-id> <agent name> (name: 1-60 characters).");
-        return;
-      }
-      await this.send(topicId, `Creating ${displayName}...`);
-      const instance = await this.createAgent(identityId, displayName);
-      await this.send(topicId, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
     } else if (command === "/delete-session" || command === "/delete_session") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {
@@ -1562,10 +1550,7 @@ export class TelegramGateway {
     }
     if (data === "menu_identities") {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id });
-      const identities = await this.catalog.list();
-      await this.send(undefined, identities.length
-        ? `Available identities:\n${identities.map(identity => `${identity.id} - ${identity.name} (v${identity.version})`).join("\n")}`
-        : "No valid identities are available.");
+      await sendIdentities(this.commandContext, undefined);
       return;
     }
     if (data === "menu_oauth") {

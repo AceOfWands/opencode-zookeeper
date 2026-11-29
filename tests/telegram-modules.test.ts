@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { CallbackRouter } from "../src/telegram/callbacks/router.js";
 import { ExpiringCache } from "../src/telegram/state/expiring-cache.js";
 import { filterList, paginate } from "../src/telegram/ui/list.js";
-import { model, reboot, status } from "../src/telegram/commands/agent.js";
+import { agentCreate, identities, model, reboot, status } from "../src/telegram/commands/agent.js";
+import { help } from "../src/telegram/commands/help.js";
 import type { AgentInstance } from "../src/types.js";
 
 describe("Telegram reusable modules", () => {
@@ -76,6 +77,59 @@ describe("Telegram reusable modules", () => {
         ["7", "Could not get the current model. Check the orchestrator logs."],
         ["7", "Could not reboot the agent. Check the orchestrator logs."]
       ]);
+    });
+
+    it("lists identities outside a topic, including an empty catalog", async () => {
+      const ctx = {
+        send: vi.fn(async () => {}),
+        catalog: { list: vi.fn(async (): Promise<Array<{ id: string; name: string; version: string }>> => []) }
+      };
+      await identities(ctx, { args: [], text: "/identities" });
+      ctx.catalog.list.mockResolvedValueOnce([{ id: "test", name: "Test", version: "1" }]);
+      await identities(ctx, { args: [], text: "/identities" });
+      expect(ctx.send.mock.calls).toEqual([
+        [undefined, "No valid identities are available."],
+        [undefined, "Available identities:\ntest - Test (v1)"]
+      ]);
+    });
+
+    it("creates an agent outside a topic with a 60-character name", async () => {
+      const ctx = { send: vi.fn(async () => {}), createAgent: vi.fn(async () => instance) };
+      const name = "a".repeat(60);
+      await agentCreate(ctx, { args: ["identity", name], text: "/agent_create" });
+      expect(ctx.createAgent).toHaveBeenCalledWith("identity", name);
+      expect(ctx.send.mock.calls).toEqual([
+        [undefined, `Creating ${name}...`],
+        [undefined, "Created Agent (identity@1)."]
+      ]);
+    });
+
+    it.each([
+      [], ["Invalid", "Name"], ["-invalid", "Name"], ["identity"], ["identity", " "],
+      ["identity", "a".repeat(61)]
+    ])("rejects invalid agent creation arguments %j", async (...args: string[]) => {
+      const ctx = { send: vi.fn(async () => {}), createAgent: vi.fn(async () => instance) };
+      await agentCreate(ctx, { topicId: "7", args, text: "/agent_create" });
+      expect(ctx.createAgent).not.toHaveBeenCalled();
+      expect(ctx.send).toHaveBeenCalledWith("7", "Usage: /agent_create <identity-id> <agent name> (name: 1-60 characters).");
+    });
+
+    it("propagates catalog and creation failures for the gateway to report", async () => {
+      const error = new Error("failure");
+      const ctx = {
+        send: vi.fn(async () => {}),
+        catalog: { list: vi.fn(async (): Promise<never> => { throw error; }) },
+        createAgent: vi.fn(async (): Promise<never> => { throw error; })
+      };
+      await expect(identities(ctx, { args: [], text: "/identities" })).rejects.toBe(error);
+      await expect(agentCreate(ctx, { args: ["identity", "Name"], text: "/agent_create" })).rejects.toBe(error);
+      expect(ctx.send).toHaveBeenCalledWith(undefined, "Creating Name...");
+    });
+
+    it("sends help from the provided command formatter", async () => {
+      const ctx = { send: vi.fn(async () => {}), formatHelp: () => "/example - Example" };
+      await help(ctx, { topicId: "7", args: [], text: "/help" });
+      expect(ctx.send).toHaveBeenCalledWith("7", "Available commands:\n/example - Example");
     });
   });
 
