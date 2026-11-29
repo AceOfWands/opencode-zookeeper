@@ -9,6 +9,7 @@ import type { CreationWizard } from "../state/creation-wizard.js";
 import type { NewSessionWizard } from "../state/new-session-wizard.js";
 import type { SessionGuard } from "../state/session-guard.js";
 import type { ModelBrowser } from "../state/model-browser.js";
+import type { SessionBrowser } from "../state/session-browser.js";
 
 export interface InteractionCallbacks {
   getPendingByThread: (topicId: string, messageId: string) => PendingAgentQuestion | undefined;
@@ -53,6 +54,7 @@ export interface TelegramCommandContext {
   newSessionWizard: Pick<NewSessionWizard, "start">;
   sessionGuard: SessionGuard;
   modelBrowser: ModelBrowser;
+  sessionBrowser: SessionBrowser;
   dispatch(command: string, input: TelegramCommandInput): Promise<void>;
   formatHelp(): string;
 }

@@ -5,6 +5,9 @@ import { filterList, paginate } from "../src/telegram/ui/list.js";
 import type { InlineKeyboard } from "../src/telegram/ui/keyboard.js";
 import { agentCreate, cancel, create, identities, newSession, reboot, status } from "../src/telegram/commands/agent.js";
 import {
+  deleteSessions, listSessions, searchSessions
+} from "../src/telegram/commands/sessions.js";
+import {
   currentModel, handleModelSetCallback, handleModelsPageCallback, models
 } from "../src/telegram/commands/models.js";
 import { help } from "../src/telegram/commands/help.js";
@@ -12,6 +15,7 @@ import { CreationWizard } from "../src/telegram/state/creation-wizard.js";
 import { NewSessionWizard, SESSION_SWITCH_BLOCKED_MESSAGE } from "../src/telegram/state/new-session-wizard.js";
 import { SessionGuard } from "../src/telegram/state/session-guard.js";
 import { ModelBrowser } from "../src/telegram/state/model-browser.js";
+import { SessionBrowser } from "../src/telegram/state/session-browser.js";
 import type { AgentInstance } from "../src/types.js";
 
 describe("Telegram reusable modules", () => {
@@ -172,6 +176,75 @@ describe("Telegram reusable modules", () => {
 
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(cache.get("topic-1")).toBeUndefined();
+  });
+
+  describe("Telegram session commands and browser", () => {
+    const instance: AgentInstance = {
+      id: "agent-1", identityId: "identity", identityVersion: "1",
+      displayName: "Agent", status: "running", containerName: "container", createdAt: "2026-01-01"
+    };
+
+    function sessionContext() {
+      return {
+        send: vi.fn(async (_topicId: string | undefined, _text: string) => {}),
+        sendWithKeyboard: vi.fn(async (_topicId: string, _text: string, _keyboard: InlineKeyboard) => 1),
+        api: vi.fn(async (_method: string, _payload: object) => ({})),
+        requireAgent: vi.fn(async () => instance),
+        registry: { getByTopic: vi.fn((topicId: string) => topicId === "7" ? instance : undefined) },
+        callbacks: {
+          listSessions: vi.fn(async () => ({
+            data: [{ id: "session-a", title: "Auth design", createdAt: "2026-01-01T00:00:00.000Z" }]
+          })),
+          selectSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId, title: "Auth design" })),
+          deleteSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId })),
+          isProcessingInteraction: vi.fn(() => false)
+        },
+        sessionBrowser: new SessionBrowser(),
+        sessionGuard: new SessionGuard()
+      };
+    }
+
+    it("lists sessions using the injected context and formats a selectable page", async () => {
+      const ctx = sessionContext();
+      await listSessions(ctx, { topicId: "7", args: [], text: "/list_sessions" });
+
+      expect(ctx.callbacks.listSessions).toHaveBeenCalledWith("agent-1", 100);
+      expect(ctx.sendWithKeyboard).toHaveBeenCalledWith(
+        "7",
+        "Sessions (newest first, page 1):\n1. Auth design\n   session-a — 2026-01-01 00:00:00 UTC",
+        [[{ text: "Select Auth design", callback_data: "asession:0:0" }]]
+      );
+    });
+
+    it("validates and searches sessions, preserving the full query", async () => {
+      const ctx = sessionContext();
+      await searchSessions(ctx, { topicId: "7", args: [], text: "/search_session" });
+      expect(ctx.send).toHaveBeenLastCalledWith("7", "Usage: /search-session QUERY");
+      expect(ctx.callbacks.listSessions).not.toHaveBeenCalled();
+
+      await searchSessions(ctx, { topicId: "7", args: ["Auth", "design"], text: "/search_session Auth design" });
+      expect(ctx.callbacks.listSessions).toHaveBeenCalledWith("agent-1", 100, undefined, "Auth design");
+      expect(ctx.sendWithKeyboard).toHaveBeenCalledWith(
+        "7",
+        'Sessions matching "Auth design" (newest first, page 1):\n1. Auth design\n   session-a — 2026-01-01 00:00:00 UTC',
+        [[{ text: "Select Auth design", callback_data: "asession:0:0" }]]
+      );
+
+      await searchSessions(ctx, { topicId: "7", args: ["x".repeat(101)], text: "/search_session" });
+      expect(ctx.send).toHaveBeenLastCalledWith("7", "Search text is limited to 100 characters.");
+      expect(ctx.callbacks.listSessions).toHaveBeenCalledOnce();
+    });
+
+    it("creates deletion-mode keyboards and validates search length", async () => {
+      const ctx = sessionContext();
+      await deleteSessions(ctx, { topicId: "7", args: [], text: "/delete_session" });
+      expect(ctx.sendWithKeyboard.mock.calls[0]?.[2][0]?.[0]?.callback_data)
+        .toMatch(/^adelete_session:[a-f0-9]{16}:0:0$/);
+
+      await deleteSessions(ctx, { topicId: "7", args: ["x".repeat(101)], text: "/delete_session" });
+      expect(ctx.send).toHaveBeenLastCalledWith("7", "Search text is limited to 100 characters.");
+      expect(ctx.callbacks.listSessions).toHaveBeenCalledOnce();
+    });
   });
 
   describe("Telegram session guard", () => {

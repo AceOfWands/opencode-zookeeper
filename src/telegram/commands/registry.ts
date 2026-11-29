@@ -5,6 +5,7 @@ import {
 } from "./agent.js";
 import { helpCommand } from "./help.js";
 import { currentModelCommand, modelsCommand } from "./models.js";
+import { deleteSessionsCommand, listSessionsCommand, searchSessionsCommand } from "./sessions.js";
 
 export interface TelegramCommand {
   name: string;
@@ -34,9 +35,9 @@ export const TELEGRAM_COMMANDS: TelegramCommand[] = [
   currentModelCommand,
   statusCommand,
   newSessionCommand,
-  command("list_sessions", ["list-sessions"], "List sessions for this agent"),
-  command("search_session", ["search-session"], "Search sessions by title"),
-  command("delete_session", ["delete-session"], "Delete sessions, optionally filtering by title"),
+  listSessionsCommand,
+  searchSessionsCommand,
+  deleteSessionsCommand,
   command("agent_oauth", [], "Manage provider OAuth"),
   rebootCommand,
   helpCommand
