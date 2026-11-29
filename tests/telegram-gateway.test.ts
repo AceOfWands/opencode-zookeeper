@@ -303,12 +303,44 @@ describe("Telegram private topics", () => {
     ["listSessions", "/delete_session", "Could not list sessions for deletion. Check the orchestrator logs."],
     ["setModel", "/models set provider/model", "Could not set the model. Check the orchestrator logs."],
     ["listModels", "/models", "I could not process that message. Please check the format and orchestrator logs."],
-    ["listProviderAuth", "/agent_oauth providers", "I could not process that message. Please check the format and orchestrator logs."]
+    ["listProviderAuth", "/agent_oauth providers", "I could not process that message. Please check the format and orchestrator logs."],
+    ["authorizeProviderOAuth", "/agent_oauth authorize p", "I could not process that message. Please check the format and orchestrator logs."],
+    ["completeProviderOAuth", "/agent_oauth callback p", "I could not process that message. Please check the format and orchestrator logs."]
   ] as const)("reports callback failures for %s via %s", async (callback, command, expected) => {
     const { gateway, callbacks, sent } = setup();
     callbacks[callback].mockRejectedValueOnce(new Error("failure"));
     await gateway.handleUpdate(message(7, command));
     expect(sent().at(-1).text).toBe(expected);
+  });
+
+  it("reports a status callback failure through the message error handler", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.isProcessingInteraction.mockImplementationOnce(() => { throw new Error("failure"); });
+    await gateway.handleUpdate(message(7, "/status"));
+    expect(sent().at(-1).text).toBe("I could not process that message. Please check the format and orchestrator logs.");
+  });
+
+  it("reports creation and catalog failures through the message error handler", async () => {
+    const { gateway, catalog, createAgent, sent } = setup();
+    catalog.list.mockRejectedValueOnce(new Error("failure")).mockRejectedValueOnce(new Error("failure"));
+    createAgent.mockRejectedValueOnce(new Error("failure"));
+    await gateway.handleUpdate(message(7, "/identities"));
+    await gateway.handleUpdate(message(7, "/create"));
+    await gateway.handleUpdate(message(7, "/agent_create test Name"));
+    expect(sent().map(payload => payload.text)).toEqual([
+      "I could not process that message. Please check the format and orchestrator logs.",
+      "I could not process that message. Please check the format and orchestrator logs.",
+      "Creating Name...",
+      "I could not process that message. Please check the format and orchestrator logs."
+    ]);
+  });
+
+  it("reports a new-session callback failure", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.createNewSession.mockRejectedValueOnce(new Error("failure"));
+    await gateway.handleUpdate(message(7, "/new_session"));
+    await gateway.handleUpdate(message(7, "Old session"));
+    expect(sent().at(-1).text).toBe("Could not create a new session. Check the orchestrator logs.");
   });
 
   it("preserves bot suffixes, aliases, and argument parsing", async () => {

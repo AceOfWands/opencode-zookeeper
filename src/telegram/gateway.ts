@@ -883,37 +883,6 @@ export class TelegramGateway {
       await this.send(topicId, `Creating ${displayName}...`);
       const instance = await this.createAgent(identityId, displayName);
       await this.send(topicId, `Created ${instance.displayName} (${instance.identityId}@${instance.identityVersion}).`);
-    } else if (command === "/status") {
-      const instance = topicId && this.registry.getByTopic(topicId);
-      if (!instance) {
-        await this.send(topicId, "Use this command in an agent topic.");
-        return;
-      }
-      if (args.length !== 0) {
-        await this.send(topicId, "Usage: /status");
-        return;
-      }
-      const interaction = this.callbacks.isProcessingInteraction(instance.id) ? "in progress" : "none";
-      await this.send(topicId, `Agent: ${instance.displayName}\nRuntime status: ${instance.status}\nOrchestrator interaction: ${interaction}`);
-    } else if (command === "/model") {
-      const instance = topicId && this.registry.getByTopic(topicId);
-      if (!instance) {
-        await this.send(topicId, "Use this command in an agent topic.");
-        return;
-      }
-      if (args.length !== 0) {
-        await this.send(topicId, "Usage: /model");
-        return;
-      }
-      try {
-        const model = await this.callbacks.getCurrentModel(instance.id);
-        await this.send(topicId, model
-          ? `Current model: ${model.providerId}/${model.modelId}${model.modelName ? ` - ${model.modelName}` : ""}`
-          : "No model information is available for this agent.");
-      } catch (error) {
-        logger.error({ err: error, topicId, instanceId: instance.id }, "Get current model failed");
-        await this.send(topicId, "Could not get the current model. Check the orchestrator logs.");
-      }
     } else if (command === "/delete-session" || command === "/delete_session") {
       const instance = topicId && this.registry.getByTopic(topicId);
       if (!instance) {
@@ -1071,23 +1040,6 @@ export class TelegramGateway {
         await this.send(topicId, "Provider OAuth completed.");
       } else {
         await this.send(topicId, "Usage: /agent_oauth providers | authorize <provider-id> | callback <provider-id> [code]");
-      }
-    } else if (command === "/reboot") {
-      const instance = topicId && this.registry.getByTopic(topicId);
-      if (!instance) {
-        await this.send(topicId, "Use this command in an agent topic.");
-        return;
-      }
-      if (args.length !== 0) {
-        await this.send(topicId, "Usage: /reboot");
-        return;
-      }
-      try {
-        await this.callbacks.restartAgent(instance.id);
-        await this.send(topicId, `${instance.displayName} rebooted.`);
-      } catch (error) {
-        logger.error({ err: error, topicId, instanceId: instance.id }, "Agent reboot failed");
-        await this.send(topicId, "Could not reboot the agent. Check the orchestrator logs.");
       }
     } else {
       await this.send(topicId, "Unknown command.");

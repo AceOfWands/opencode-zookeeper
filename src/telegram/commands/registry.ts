@@ -1,4 +1,5 @@
 import type { TelegramCommandContext, TelegramCommandInput } from "./context.js";
+import { modelCommand, rebootCommand, statusCommand } from "./agent.js";
 
 export interface TelegramCommand {
   name: string;
@@ -25,14 +26,14 @@ export const TELEGRAM_COMMANDS: TelegramCommand[] = [
   command("identities", [], "List available identities"),
   command("agent_create", [], "Create an agent with explicit arguments"),
   command("models", [], "List or search available models in an agent topic"),
-  command("model", [], "Show the current model in an agent topic"),
-  command("status", [], "Show the agent status in its topic"),
+  modelCommand,
+  statusCommand,
   command("new_session", ["new-session"], "Create a new OpenCode session for this agent"),
   command("list_sessions", ["list-sessions"], "List sessions for this agent"),
   command("search_session", ["search-session"], "Search sessions by title"),
   command("delete_session", ["delete-session"], "Delete sessions, optionally filtering by title"),
   command("agent_oauth", [], "Manage provider OAuth"),
-  command("reboot", [], "Reboot this agent"),
+  rebootCommand,
   {
     name: "help",
     aliases: [],
