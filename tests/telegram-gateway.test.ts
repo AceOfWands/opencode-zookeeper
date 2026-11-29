@@ -231,7 +231,8 @@ describe("Telegram private topics", () => {
           expect.objectContaining({ command: "model" }),
           expect.objectContaining({ command: "status" }),
           expect.objectContaining({ command: "agent_oauth" }),
-          expect.objectContaining({ command: "reboot" })
+          expect.objectContaining({ command: "reboot" }),
+          expect.objectContaining({ command: "help" })
         ])
       })
     }));
@@ -246,6 +247,19 @@ describe("Telegram private topics", () => {
         reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) })
       })
     }));
+  });
+
+  it("generates help from the command registry and resolves aliases", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/help") as never);
+    await gateway.handleUpdate(message(7, "/list-sessions") as never);
+
+    expect(sent().some(payload =>
+      payload.text?.includes("Available commands:")
+      && payload.text.includes("/list_sessions")
+      && payload.text.includes("/search-session")
+    )).toBe(true);
+    expect(callbacks.listSessions).toHaveBeenCalledWith("agent-7", 100);
   });
 
   it("reboots the agent associated with its Telegram topic", async () => {

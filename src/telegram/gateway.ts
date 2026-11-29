@@ -17,7 +17,13 @@ import {
   splitTelegramText,
   TELEGRAM_MESSAGE_MAX_LENGTH
 } from "./markdown.js";
-import { LRUCache } from "lru-cache";
+import { findTelegramCommand, formatTelegramHelp, getTelegramCommandDescriptions } from "./commands/registry.js";
+import { createTelegramCallbackRouter } from "./callbacks/register.js";
+import type { CallbackRouter } from "./callbacks/router.js";
+import { ExpiringCache } from "./state/expiring-cache.js";
+import { filterList, paginate } from "./ui/list.js";
+import { inlineButton, inlineKeyboard } from "./ui/keyboard.js";
+import type { InlineKeyboard } from "./ui/keyboard.js";
 import { randomBytes } from "node:crypto";
 
 interface TelegramFile {
@@ -121,7 +127,7 @@ export class TelegramGateway {
   private readonly modelPageSize = 10;
   private readonly sessionPageSize = 10;
   private readonly deletingSessions = new Set<string>();
-  private readonly sessionCache = new LRUCache<string, {
+  private readonly sessionCache = new ExpiringCache<string, {
     instanceId: string;
     sessions: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;
     nextCursor?: string;
@@ -129,12 +135,9 @@ export class TelegramGateway {
     search?: string;
     deleteWidgetId?: string;
     deletedIds?: Set<string>;
-  }>({ max: 100, ttl: 5 * 60 * 1000 });
-  private readonly modelCacheTtlMs = 5 * 60 * 1000;
-  private readonly modelCache = new LRUCache<string, CachedModelList>({
-    max: 100,
-    ttl: this.modelCacheTtlMs
-  });
+  }>(100, 5 * 60 * 1000);
+  private readonly modelCache = new ExpiringCache<string, CachedModelList>(100, 5 * 60 * 1000);
+  private readonly callbackRouter: CallbackRouter<[TelegramCallbackQuery, string]>;
   private newSessionWizard?: { instanceId: string; topicId: string };
   private creationWizard?: {
     step: "identity" | "name" | "confirm";
@@ -159,6 +162,18 @@ export class TelegramGateway {
     if (config.TRANSCRIPTION_API_KEY && config.TRANSCRIPTION_API_BASE_URL) {
       this.audioTranscriber = new AudioTranscriber(config.TRANSCRIPTION_API_BASE_URL, config.TRANSCRIPTION_API_KEY, config.TRANSCRIPTION_MODEL);
     }
+    this.callbackRouter = createTelegramCallbackRouter({
+      sessionSelect: (callback, topicId) => this.handleSessionSelectCallback(callback, topicId),
+      sessionDelete: (callback, topicId) => this.handleDeleteSessionCallback(callback, topicId),
+      sessionDeletePage: (callback, topicId) => this.handleDeleteSessionPageCallback(callback, topicId),
+      sessionPage: (callback, topicId) => this.handleSessionPageCallback(callback, topicId),
+      modelSet: (callback, topicId) => this.handleModelSetCallback(callback, topicId),
+      modelPage: (callback, topicId) => this.handleModelsPageCallback(callback, topicId),
+      questionOption: (callback, topicId) => this.handleQuestionOptionCallback(callback, topicId),
+      questionCustom: (callback, topicId) => this.handleQuestionCustomCallback(callback, topicId),
+      questionDone: (callback, topicId) => this.handleQuestionDoneCallback(callback, topicId),
+      permission: (callback, topicId) => this.handlePermissionCallback(callback, topicId)
+    });
   }
 
   private async api<T>(method: string, payload: object | FormData, signal?: AbortSignal): Promise<T> {
@@ -195,20 +210,7 @@ export class TelegramGateway {
     const webhook = await this.api<{ url: string }>("getWebhookInfo", {});
     if (webhook.url) throw new Error("Telegram webhook is configured; remove it before using long polling");
     await this.api("setMyCommands", {
-      commands: [
-        { command: "create", description: "Create a new agent" },
-        { command: "identities", description: "List available identities" },
-        { command: "agent_create", description: "Create an agent with explicit arguments" },
-        { command: "models", description: "List or search available models in an agent topic" },
-        { command: "model", description: "Show the current model in an agent topic" },
-        { command: "status", description: "Show the agent status in its topic" },
-        { command: "new_session", description: "Create a new OpenCode session for this agent" },
-        { command: "list_sessions", description: "List sessions for this agent" },
-        { command: "search_session", description: "Search sessions by title" },
-        { command: "delete_session", description: "Delete sessions, optionally filtering by title" },
-        { command: "agent_oauth", description: "Manage provider OAuth" },
-        { command: "reboot", description: "Reboot this agent" }
-      ]
+      commands: getTelegramCommandDescriptions()
     });
     await this.api("setChatMenuButton", {
       chat_id: config.TELEGRAM_OWNER_USER_ID,
@@ -385,7 +387,7 @@ export class TelegramGateway {
   private async sendWithKeyboard(
     topicId: string,
     text: string,
-    keyboard: Array<Array<{ text: string; callback_data: string }>>,
+    keyboard: InlineKeyboard,
     replyTo?: number
   ): Promise<number> {
     const payload = {
@@ -828,18 +830,15 @@ export class TelegramGateway {
     models: Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>,
     page: number,
     searchQuery?: string
-  ): { text: string; keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+  ): { text: string; keyboard: InlineKeyboard } {
     const normalizedQuery = searchQuery?.trim().toLowerCase();
-    const visibleModels = normalizedQuery
-      ? models.filter(model => [
-          model.providerId,
-          model.providerName,
-          model.modelId,
-          model.modelName
-        ].some(value => value.toLowerCase().includes(normalizedQuery)))
-      : models;
-    const start = page * this.modelPageSize;
-    const pageModels = visibleModels.slice(start, start + this.modelPageSize);
+    const visibleModels = filterList(models, normalizedQuery, model => [
+      model.providerId,
+      model.providerName,
+      model.modelId,
+      model.modelName
+    ]);
+    const { items: pageModels, start } = paginate(visibleModels, page, this.modelPageSize);
     const title = normalizedQuery
       ? `Models matching "${searchQuery?.trim()}" (page ${page + 1})`
       : `Available models (page ${page + 1})`;
@@ -849,17 +848,32 @@ export class TelegramGateway {
       : normalizedQuery
         ? `No models match "${searchQuery?.trim()}".`
         : "No models are available.";
-    const keyboard = pageModels.map((model, index) => [{
-      text: `Set ${model.modelName}`,
-      callback_data: `ams:${page}:${index}`
-    }]);
+    const keyboard: InlineKeyboard = pageModels.map((model, index) => [
+      inlineButton(`Set ${model.modelName}`, `ams:${page}:${index}`)
+    ]);
     if (start + pageModels.length < visibleModels.length) {
-      keyboard.push([{ text: "Load next page", callback_data: `amodel:${page + 1}` }]);
+      keyboard.push([inlineButton("Load next page", `amodel:${page + 1}`)]);
     }
     return { text, keyboard };
   }
 
   private async handleCommand(topicId: string | undefined, text: string): Promise<void> {
+    const commandToken = text.trim().split(/\s+/)[0] ?? "";
+    const commandName = commandToken.split("@")[0]?.replace(/^\//, "") ?? "";
+    const registeredCommand = findTelegramCommand(commandName);
+    if (!registeredCommand) {
+      await this.send(topicId, "Unknown command.");
+      return;
+    }
+    await registeredCommand.handler({
+      dispatch: (targetTopicId, commandText) => this.executeCommand(targetTopicId, commandText),
+      showHelp: async targetTopicId => {
+        await this.send(targetTopicId, `Available commands:\n${formatTelegramHelp()}`);
+      }
+    }, topicId, text);
+  }
+
+  private async executeCommand(topicId: string | undefined, text: string): Promise<void> {
     const [commandWithBot, ...args] = text.trim().split(/\s+/);
     const command = commandWithBot?.split("@")[0];
     if (command === "/start") {
@@ -1101,11 +1115,11 @@ export class TelegramGateway {
       ...(topicId ? { message_thread_id: Number(topicId) } : {}),
       text: "OpenCode Agent Manager\n\nChoose a command:",
       reply_markup: {
-        inline_keyboard: [
-          [{ text: "Create agent", callback_data: "menu_create" }],
-          [{ text: "List identities", callback_data: "menu_identities" }],
-          [{ text: "Provider OAuth", callback_data: "menu_oauth" }]
-        ]
+        inline_keyboard: inlineKeyboard(
+          [inlineButton("Create agent", "menu_create")],
+          [inlineButton("List identities", "menu_identities")],
+          [inlineButton("Provider OAuth", "menu_oauth")]
+        )
       }
     });
   }
@@ -1179,8 +1193,7 @@ export class TelegramGateway {
       }
     }
 
-    start = page * this.sessionPageSize;
-    const visible = cached.sessions.slice(start, start + this.sessionPageSize);
+    const { items: visible, start: pageStart } = paginate(cached.sessions, page, this.sessionPageSize);
     if (visible.length === 0) {
       await this.send(topicId, cached.search
         ? `No sessions match "${cached.search}".`
@@ -1191,15 +1204,15 @@ export class TelegramGateway {
       ? `Sessions matching "${cached.search}" (newest first, page ${page + 1})`
       : `Sessions (newest first, page ${page + 1})`;
     const text = `${heading}:\n${visible.map((session, index) =>
-      `${start + index + 1}. ${session.title?.trim() || "Untitled"}${cached.deletedIds?.has(session.id) ? " (deleted)" : ""}\n   ${session.id} — ${this.formatSessionTime(session)}`).join("\n")}`;
-    const keyboard: Array<Array<{ text: string; callback_data: string }>> = visible.flatMap((session, index) =>
+      `${pageStart + index + 1}. ${session.title?.trim() || "Untitled"}${cached.deletedIds?.has(session.id) ? " (deleted)" : ""}\n   ${session.id} — ${this.formatSessionTime(session)}`).join("\n")}`;
+    const keyboard: InlineKeyboard = visible.flatMap((session, index) =>
       cached.deletedIds?.has(session.id) ? [] : [[{
-        text: `${cached.deleteWidgetId ? "Delete" : "Select"} ${session.title?.trim().slice(0, 30) || `session ${start + index + 1}`}`,
+        text: `${cached.deleteWidgetId ? "Delete" : "Select"} ${session.title?.trim().slice(0, 30) || `session ${pageStart + index + 1}`}`,
         callback_data: cached.deleteWidgetId
           ? `adelete_session:${cached.deleteWidgetId}:${page}:${index}`
           : `asession:${page}:${index}`
       }]]);
-    if (start + visible.length < cached.sessions.length || cached.nextCursor) {
+    if (pageStart + visible.length < cached.sessions.length || cached.nextCursor) {
       keyboard.push([{ text: "Load next page", callback_data: cached.deleteWidgetId
         ? `adelete_page:${cached.deleteWidgetId}:${page + 1}` : `alist_sessions:${page + 1}` }]);
     }
@@ -1536,12 +1549,9 @@ export class TelegramGateway {
       return;
     }
     const searchQuery = this.getCachedModelSearchQuery(topicId, instance.id);
-    const normalizedQuery = searchQuery?.trim().toLowerCase();
-    const visibleModels = normalizedQuery
-      ? models.filter(model => [
+    const visibleModels = filterList(models, searchQuery, model => [
           model.providerId, model.providerName, model.modelId, model.modelName
-        ].some(value => value.toLowerCase().includes(normalizedQuery)))
-      : models;
+        ]);
     const model = visibleModels[page * this.modelPageSize + localIndex];
     if (!model) {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id, text: "The selected model is no longer available.", show_alert: true });
@@ -1607,46 +1617,7 @@ export class TelegramGateway {
       await this.completeNewSession(wizard.instanceId, topicId);
       return;
     }
-    if (topicId && data?.startsWith("asession:")) {
-      await this.handleSessionSelectCallback(callback, topicId);
-      return;
-    }
-    if (topicId && data?.startsWith("adelete_session:")) {
-      await this.handleDeleteSessionCallback(callback, topicId);
-      return;
-    }
-    if (topicId && data?.startsWith("adelete_page:")) {
-      await this.handleDeleteSessionPageCallback(callback, topicId);
-      return;
-    }
-    if (topicId && data?.startsWith("alist_sessions:")) {
-      await this.handleSessionPageCallback(callback, topicId);
-      return;
-    }
-    if (topicId && data?.startsWith("ams:")) {
-      await this.handleModelSetCallback(callback, topicId);
-      return;
-    }
-    if (topicId && data?.startsWith("amodel:")) {
-      await this.handleModelsPageCallback(callback, topicId);
-      return;
-    }
-    if (topicId && data?.startsWith("aq:")) {
-      await this.handleQuestionOptionCallback(callback, topicId);
-      return;
-    }
-    if (topicId && data?.startsWith("acustom:")) {
-      await this.handleQuestionCustomCallback(callback, topicId);
-      return;
-    }
-    if (topicId && data?.startsWith("adone:")) {
-      await this.handleQuestionDoneCallback(callback, topicId);
-      return;
-    }
-    if (topicId && data?.startsWith("ap:")) {
-      await this.handlePermissionCallback(callback, topicId);
-      return;
-    }
+    if (topicId && data && await this.callbackRouter.dispatch(data, callback, topicId)) return;
     if (data === "menu_create") {
       await this.api("answerCallbackQuery", { callback_query_id: callback.id });
       await this.startCreationWizard();
