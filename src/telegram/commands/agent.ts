@@ -80,7 +80,7 @@ export async function reboot(context: AgentCommandContext, { topicId, args }: Te
   const instance = await context.requireAgent(topicId);
   if (!instance) return;
   if (args.length !== 0) {
-    await context.send(topicId, "Usage: /reboot");
+    await context.send(topicId, "Usage: /agent_restart");
     return;
   }
   try {
@@ -115,6 +115,6 @@ export const statusCommand: TelegramCommand = {
   menu: [{ category: "Agent", id: "agent-status", label: "Agent status", command: "/status" }], handler: status
 };
 export const rebootCommand: TelegramCommand = {
-  name: "reboot", aliases: [], description: "Reboot this agent",
-  menu: [{ category: "Agent", id: "restart-agent", label: "Restart agent", command: "/reboot" }], handler: reboot
+  name: "agent_restart", aliases: [], description: "Restart this agent",
+  menu: [{ category: "Agent", id: "restart-agent", label: "Restart agent", command: "/agent_restart" }], handler: reboot
 };

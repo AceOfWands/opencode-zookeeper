@@ -252,7 +252,7 @@ describe("Telegram private topics", () => {
           expect.objectContaining({ command: "model" }),
           expect.objectContaining({ command: "status" }),
           expect.objectContaining({ command: "agent_oauth" }),
-          expect.objectContaining({ command: "reboot" }),
+          expect.objectContaining({ command: "agent_restart" }),
           expect.objectContaining({ command: "help" })
         ])
       })
@@ -295,7 +295,7 @@ describe("Telegram private topics", () => {
   });
 
   it.each([
-    "/status", "/reboot", "/model", "/models", "/new_session",
+    "/status", "/agent_restart", "/model", "/models", "/new_session",
     "/list_sessions", "/search_session query", "/delete_session", "/agent_oauth providers"
   ])("rejects %s outside an agent topic", async command => {
     const { gateway, sent } = setup();
@@ -308,7 +308,7 @@ describe("Telegram private topics", () => {
 
   it.each([
     ["/status extra", "Usage: /status"],
-    ["/reboot extra", "Usage: /reboot"],
+    ["/agent_restart extra", "Usage: /agent_restart"],
     ["/model extra", "Usage: /model"],
     ["/new_session extra", "Usage: /new_session"],
     ["/list_sessions extra", "Usage: /list_sessions"],
@@ -325,7 +325,7 @@ describe("Telegram private topics", () => {
 
   it.each([
     ["getCurrentModel", "/model", "Could not get the current model. Check the orchestrator logs."],
-    ["restartAgent", "/reboot", "Could not reboot the agent. Check the orchestrator logs."],
+    ["restartAgent", "/agent_restart", "Could not reboot the agent. Check the orchestrator logs."],
     ["listSessions", "/list_sessions", "Could not list sessions. Check the orchestrator logs."],
     ["listSessions", "/search_session query", "Could not search sessions. Check the orchestrator logs."],
     ["listSessions", "/delete_session", "Could not list sessions for deletion. Check the orchestrator logs."],
@@ -500,15 +500,22 @@ describe("Telegram private topics", () => {
     ]);
   });
 
-  it("reboots the agent associated with its Telegram topic", async () => {
+  it("restarts the agent associated with its Telegram topic", async () => {
     const { gateway, callbacks, sent } = setup();
-    await gateway.handleUpdate(message(7, "/reboot"));
+    await gateway.handleUpdate(message(7, "/agent_restart"));
     expect(callbacks.restartAgent).toHaveBeenCalledWith("agent-7");
     expect(sent()).toContainEqual(expect.objectContaining({
       chat_id: "123",
       message_thread_id: 7,
       text: "Agent rebooted."
     }));
+  });
+
+  it("does not recognize the old reboot command", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/reboot"));
+    expect(callbacks.restartAgent).not.toHaveBeenCalled();
+    expect(sent().map(payload => payload.text)).toContain("Unknown command.");
   });
 
   it("reports the topic agent's runtime status and ongoing orchestrator interaction", async () => {
@@ -935,13 +942,13 @@ describe("Telegram private topics", () => {
     expect(sent().map(payload => payload.text)).toContain("Usage: /new_session");
   });
 
-  it("only reboots an agent from its topic and accepts no arguments", async () => {
+  it("only restarts an agent from its topic and accepts no arguments", async () => {
     const { gateway, callbacks, sent } = setup();
-    await gateway.handleUpdate(message(99, "/reboot"));
-    await gateway.handleUpdate(message(7, "/reboot now"));
+    await gateway.handleUpdate(message(99, "/agent_restart"));
+    await gateway.handleUpdate(message(7, "/agent_restart now"));
     expect(callbacks.restartAgent).not.toHaveBeenCalled();
     expect(sent().map(payload => payload.text)).toContain("Use this command in an agent topic.");
-    expect(sent().map(payload => payload.text)).toContain("Usage: /reboot");
+    expect(sent().map(payload => payload.text)).toContain("Usage: /agent_restart");
   });
 
   it("lists available models in an agent topic", async () => {
