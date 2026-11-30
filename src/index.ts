@@ -46,6 +46,7 @@ const telegram = new TelegramGateway(registry, catalog, async (instanceId, text,
   authorizeProviderOAuth: (instanceId, providerId) => manager.authorizeProviderOAuth(instanceId, providerId),
   completeProviderOAuth: (instanceId, providerId, code) => manager.completeProviderOAuth(instanceId, providerId, code),
   restartAgent: instanceId => manager.restart(instanceId),
+  stopAgent: instanceId => manager.stop(instanceId),
   isProcessingInteraction: instanceId => manager.isProcessingInteraction(instanceId)
 }, instanceId => manager.stopDraft(instanceId));
 manager = new AgentManager(catalog, new IdentityProvisioner(), runtime, registry, telegram, environmentSecrets);

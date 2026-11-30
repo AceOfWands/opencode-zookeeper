@@ -4,7 +4,7 @@ import type {
 } from "./context.js";
 import {
   agentCreateCommand, cancelCommand, createCommand, identitiesCommand,
-  newSessionCommand, rebootCommand, statusCommand
+  newSessionCommand, rebootCommand, statusCommand, stopAgentCommand
 } from "./agent.js";
 import { startCommand } from "./menu.js";
 import { helpCommand } from "./help.js";
@@ -35,6 +35,7 @@ export const TELEGRAM_COMMANDS: TelegramCommand[] = [
   deleteSessionsCommand,
   oauthCommand,
   rebootCommand,
+  stopAgentCommand,
   helpCommand
 ];
 

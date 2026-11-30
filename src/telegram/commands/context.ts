@@ -32,6 +32,7 @@ export interface InteractionCallbacks {
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
   completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
   restartAgent: (instanceId: string) => Promise<void>;
+  stopAgent: (instanceId: string) => Promise<void>;
   isProcessingInteraction: (instanceId: string) => boolean;
 }
 

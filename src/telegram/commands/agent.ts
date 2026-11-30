@@ -3,7 +3,7 @@ import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput
 import type { TelegramCommand } from "./registry.js";
 
 type AgentCommandContext = Pick<TelegramCommandContext, "send" | "requireAgent"> & {
-  callbacks: Pick<InteractionCallbacks, "isProcessingInteraction" | "restartAgent">;
+  callbacks: Pick<InteractionCallbacks, "isProcessingInteraction" | "restartAgent" | "stopAgent">;
 };
 type IdentityCommandContext = Pick<TelegramCommandContext, "send"> & {
   catalog: Pick<TelegramCommandContext["catalog"], "list">;
@@ -92,6 +92,22 @@ export async function reboot(context: AgentCommandContext, { topicId, args }: Te
   }
 }
 
+export async function stopAgent(context: AgentCommandContext, { topicId, args }: TelegramCommandInput): Promise<void> {
+  const instance = await context.requireAgent(topicId);
+  if (!instance) return;
+  if (args.length !== 0) {
+    await context.send(topicId, "Usage: /agent_stop");
+    return;
+  }
+  try {
+    await context.callbacks.stopAgent(instance.id);
+    await context.send(topicId, `${instance.displayName} stopped.`);
+  } catch (error) {
+    logger.error({ err: error, topicId, instanceId: instance.id }, "Agent stop failed");
+    await context.send(topicId, "Could not stop the agent. Check the orchestrator logs.");
+  }
+}
+
 export const createCommand: TelegramCommand = {
   name: "create", aliases: [], description: "Create a new agent",
   menu: [{ category: "Agent", id: "create-agent", label: "Create agent", command: "/create" }], handler: create
@@ -117,4 +133,8 @@ export const statusCommand: TelegramCommand = {
 export const rebootCommand: TelegramCommand = {
   name: "agent_restart", aliases: [], description: "Restart this agent",
   menu: [{ category: "Agent", id: "restart-agent", label: "Restart agent", command: "/agent_restart" }], handler: reboot
+};
+export const stopAgentCommand: TelegramCommand = {
+  name: "agent_stop", aliases: [], description: "Stop this agent",
+  menu: [{ category: "Agent", id: "stop-agent", label: "Stop agent", command: "/agent_stop" }], handler: stopAgent
 };
