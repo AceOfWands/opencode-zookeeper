@@ -3,7 +3,7 @@ import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput
 import type { TelegramCommand } from "./registry.js";
 
 type AgentCommandContext = Pick<TelegramCommandContext, "send" | "requireAgent"> & {
-  callbacks: Pick<InteractionCallbacks, "isProcessingInteraction" | "restartAgent" | "stopAgent">;
+  callbacks: Pick<InteractionCallbacks, "isProcessingInteraction" | "startAgent" | "restartAgent" | "stopAgent">;
 };
 type IdentityCommandContext = Pick<TelegramCommandContext, "send"> & {
   catalog: Pick<TelegramCommandContext["catalog"], "list">;
@@ -108,6 +108,22 @@ export async function stopAgent(context: AgentCommandContext, { topicId, args }:
   }
 }
 
+export async function startAgent(context: AgentCommandContext, { topicId, args }: TelegramCommandInput): Promise<void> {
+  const instance = await context.requireAgent(topicId);
+  if (!instance) return;
+  if (args.length !== 0) {
+    await context.send(topicId, "Usage: /agent_start");
+    return;
+  }
+  try {
+    await context.callbacks.startAgent(instance.id);
+    await context.send(topicId, `${instance.displayName} started.`);
+  } catch (error) {
+    logger.error({ err: error, topicId, instanceId: instance.id }, "Agent start failed");
+    await context.send(topicId, "Could not start the agent. Check the orchestrator logs.");
+  }
+}
+
 export const createCommand: TelegramCommand = {
   name: "create", aliases: [], description: "Create a new agent",
   menu: [{ category: "Agent", id: "create-agent", label: "Create agent", command: "/create" }], handler: create
@@ -137,4 +153,8 @@ export const rebootCommand: TelegramCommand = {
 export const stopAgentCommand: TelegramCommand = {
   name: "agent_stop", aliases: [], description: "Stop this agent",
   menu: [{ category: "Agent", id: "stop-agent", label: "Stop agent", command: "/agent_stop" }], handler: stopAgent
+};
+export const startAgentCommand: TelegramCommand = {
+  name: "agent_start", aliases: [], description: "Start this agent",
+  menu: [{ category: "Agent", id: "start-agent", label: "Start agent", command: "/agent_start" }], handler: startAgent
 };

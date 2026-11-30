@@ -4,7 +4,7 @@ import { ExpiringCache } from "../src/telegram/state/expiring-cache.js";
 import { filterList, paginate } from "../src/telegram/ui/list.js";
 import type { InlineKeyboard } from "../src/telegram/ui/keyboard.js";
 import {
-  agentCreate, cancel, create, identities, newSession, reboot, status, stopAgent
+  agentCreate, cancel, create, identities, newSession, reboot, startAgent, status, stopAgent
 } from "../src/telegram/commands/agent.js";
 import {
   deleteSessions, listSessions, searchSessions
@@ -45,6 +45,7 @@ describe("Telegram reusable modules", () => {
           isProcessingInteraction: vi.fn(() => true),
           getCurrentModel: vi.fn(async (): Promise<{ providerId: string; modelId: string; modelName?: string } | undefined> =>
             ({ providerId: "provider", modelId: "model" })),
+          startAgent: vi.fn(async () => {}),
           restartAgent: vi.fn(async () => {}),
           stopAgent: vi.fn(async () => {})
         }
@@ -56,7 +57,9 @@ describe("Telegram reusable modules", () => {
       const ctx = context();
       await status(ctx, input);
       await currentModel(ctx, input);
+      await startAgent(ctx, input);
       await reboot(ctx, input);
+      expect(ctx.callbacks.startAgent).toHaveBeenCalledWith("agent-1");
       await stopAgent(ctx, input);
       expect(ctx.callbacks.isProcessingInteraction).toHaveBeenCalledWith("agent-1");
       expect(ctx.callbacks.getCurrentModel).toHaveBeenCalledWith("agent-1");
@@ -65,19 +68,22 @@ describe("Telegram reusable modules", () => {
       expect(ctx.send.mock.calls).toEqual([
         ["7", "Agent: Agent\nRuntime status: running\nOrchestrator interaction: in progress"],
         ["7", "Current model: provider/model"],
+        ["7", "Agent started."],
         ["7", "Agent rebooted."],
         ["7", "Agent stopped."]
       ]);
     });
 
     it.each([
-      [status, "status"], [currentModel, "model"], [reboot, "agent_restart"], [stopAgent, "agent_stop"]
+      [status, "status"], [currentModel, "model"], [startAgent, "agent_start"],
+      [reboot, "agent_restart"], [stopAgent, "agent_stop"]
     ] as const)("validates %s before invoking callbacks", async (handler, name) => {
       const ctx = context();
       await handler(ctx, { ...input, args: ["extra"] });
       expect(ctx.send).toHaveBeenCalledWith("7", `Usage: /${name}`);
       expect(ctx.callbacks.isProcessingInteraction).not.toHaveBeenCalled();
       expect(ctx.callbacks.getCurrentModel).not.toHaveBeenCalled();
+      expect(ctx.callbacks.startAgent).not.toHaveBeenCalled();
       expect(ctx.callbacks.restartAgent).not.toHaveBeenCalled();
       expect(ctx.callbacks.stopAgent).not.toHaveBeenCalled();
       ctx.requireAgent.mockResolvedValueOnce(undefined);
@@ -89,13 +95,16 @@ describe("Telegram reusable modules", () => {
     it("reports model and reboot failures", async () => {
       const ctx = context();
       ctx.callbacks.getCurrentModel.mockRejectedValueOnce(new Error("failure"));
+      ctx.callbacks.startAgent.mockRejectedValueOnce(new Error("failure"));
       ctx.callbacks.restartAgent.mockRejectedValueOnce(new Error("failure"));
       ctx.callbacks.stopAgent.mockRejectedValueOnce(new Error("failure"));
       await currentModel(ctx, input);
+      await startAgent(ctx, input);
       await reboot(ctx, input);
       await stopAgent(ctx, input);
       expect(ctx.send.mock.calls).toEqual([
         ["7", "Could not get the current model. Check the orchestrator logs."],
+        ["7", "Could not start the agent. Check the orchestrator logs."],
         ["7", "Could not reboot the agent. Check the orchestrator logs."],
         ["7", "Could not stop the agent. Check the orchestrator logs."]
       ]);

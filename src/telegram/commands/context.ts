@@ -31,6 +31,7 @@ export interface InteractionCallbacks {
   getCurrentModel: (instanceId: string) => Promise<{ providerId: string; modelId: string; modelName?: string } | undefined>;
   authorizeProviderOAuth: (instanceId: string, providerId: string) => Promise<OpenCodeOAuthAuthorization>;
   completeProviderOAuth: (instanceId: string, providerId: string, code?: string) => Promise<void>;
+  startAgent: (instanceId: string) => Promise<void>;
   restartAgent: (instanceId: string) => Promise<void>;
   stopAgent: (instanceId: string) => Promise<void>;
   isProcessingInteraction: (instanceId: string) => boolean;

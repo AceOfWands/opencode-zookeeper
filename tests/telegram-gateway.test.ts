@@ -76,6 +76,7 @@ function setup() {
     listSessions: vi.fn(async () => ({ data: [] })),
     selectSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId, title: "Selected session" })),
     deleteSession: vi.fn(async (_instanceId: string, _sessionId: string): Promise<{ id: string; title?: string } | undefined> => undefined),
+    startAgent: vi.fn(async () => {}),
     restartAgent: vi.fn(async () => {}),
     stopAgent: vi.fn(async () => {}),
     isProcessingInteraction: vi.fn(() => false)
@@ -255,6 +256,7 @@ describe("Telegram private topics", () => {
           expect.objectContaining({ command: "agent_oauth" }),
           expect.objectContaining({ command: "agent_restart" }),
           expect.objectContaining({ command: "agent_stop" }),
+          expect.objectContaining({ command: "agent_start" }),
           expect.objectContaining({ command: "help" })
         ])
       })
@@ -297,7 +299,7 @@ describe("Telegram private topics", () => {
   });
 
   it.each([
-    "/status", "/agent_restart", "/agent_stop", "/model", "/models", "/new_session",
+    "/status", "/agent_restart", "/agent_stop", "/agent_start", "/model", "/models", "/new_session",
     "/list_sessions", "/search_session query", "/delete_session", "/agent_oauth providers"
   ])("rejects %s outside an agent topic", async command => {
     const { gateway, sent } = setup();
@@ -312,6 +314,7 @@ describe("Telegram private topics", () => {
     ["/status extra", "Usage: /status"],
     ["/agent_restart extra", "Usage: /agent_restart"],
     ["/agent_stop extra", "Usage: /agent_stop"],
+    ["/agent_start extra", "Usage: /agent_start"],
     ["/model extra", "Usage: /model"],
     ["/new_session extra", "Usage: /new_session"],
     ["/list_sessions extra", "Usage: /list_sessions"],
@@ -330,6 +333,7 @@ describe("Telegram private topics", () => {
     ["getCurrentModel", "/model", "Could not get the current model. Check the orchestrator logs."],
     ["restartAgent", "/agent_restart", "Could not reboot the agent. Check the orchestrator logs."],
     ["stopAgent", "/agent_stop", "Could not stop the agent. Check the orchestrator logs."],
+    ["startAgent", "/agent_start", "Could not start the agent. Check the orchestrator logs."],
     ["listSessions", "/list_sessions", "Could not list sessions. Check the orchestrator logs."],
     ["listSessions", "/search_session query", "Could not search sessions. Check the orchestrator logs."],
     ["listSessions", "/delete_session", "Could not list sessions for deletion. Check the orchestrator logs."],
@@ -523,6 +527,17 @@ describe("Telegram private topics", () => {
       chat_id: "123",
       message_thread_id: 7,
       text: "Agent stopped."
+    }));
+  });
+
+  it("starts the agent associated with its Telegram topic", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/agent_start"));
+    expect(callbacks.startAgent).toHaveBeenCalledWith("agent-7");
+    expect(sent()).toContainEqual(expect.objectContaining({
+      chat_id: "123",
+      message_thread_id: 7,
+      text: "Agent started."
     }));
   });
 
@@ -973,6 +988,15 @@ describe("Telegram private topics", () => {
     expect(callbacks.stopAgent).not.toHaveBeenCalled();
     expect(sent().map(payload => payload.text)).toContain("Use this command in an agent topic.");
     expect(sent().map(payload => payload.text)).toContain("Usage: /agent_stop");
+  });
+
+  it("only starts an agent from its topic and accepts no arguments", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(99, "/agent_start"));
+    await gateway.handleUpdate(message(7, "/agent_start now"));
+    expect(callbacks.startAgent).not.toHaveBeenCalled();
+    expect(sent().map(payload => payload.text)).toContain("Use this command in an agent topic.");
+    expect(sent().map(payload => payload.text)).toContain("Usage: /agent_start");
   });
 
   it("lists available models in an agent topic", async () => {
