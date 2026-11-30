@@ -14,12 +14,16 @@ import {
   isOpenCodePermissionRequest,
   isOpenCodeQuestionRequest,
   OpenCodeClient,
+  type OpenCodeEvent,
   type OpenCodePermissionReply,
   type OpenCodeOAuthAuthorization,
   type OpenCodeProvider,
   type OpenCodeSession,
   type OpenCodeSessionsResponse
 } from "../opencode/client.js";
+
+export type OpenCodeEventSubscriber<T extends string = string> =
+  (event: OpenCodeEvent & { type: T }) => void | Promise<void>;
 
 export class DraftGenerationStoppedError extends Error {
   constructor() {
@@ -38,7 +42,11 @@ export class OAuthUnsupportedError extends Error {
 export class AgentInteractionService {
   private readonly questions = new AgentQuestionRegistry();
   private readonly permissions = new AgentPermissionRegistry();
-  private readonly eventWatchers = new Map<string, AbortController>();
+  private readonly eventWatchers = new Map<string, { controller: AbortController; unsubscribe: () => void }>();
+  private readonly eventSubscribers = new Map<string, Set<{
+    handle: (event: OpenCodeEvent) => void | Promise<void>;
+    reconnectOnError: boolean;
+  }>>();
   private readonly draftListeners = new Map<string, {
     sessionId: string;
     onText: (text: string) => void | Promise<void>;
@@ -68,23 +76,78 @@ export class AgentInteractionService {
   startOpenCodeEventWatcher(id: string, client: OpenCodeClient, sessionId: string): void {
     this.stopOpenCodeEventWatcher(id);
     const controller = new AbortController();
-    this.eventWatchers.set(id, controller);
-    void this.watchOpenCodeEvents(id, sessionId, client, controller.signal).catch(error => {
+    const unsubscribe = [
+      this.registerOpenCodeEventSubscriber(id, "question.asked", event => this.handleQuestionEvent(id, sessionId, event.properties), true),
+      this.registerOpenCodeEventSubscriber(id, "permission.asked", event => this.handlePermissionEvent(id, sessionId, event.properties), true),
+      ...(["message.part.updated", "message.part.delta", "message.updated", "session.idle"] as const)
+        .map(type => this.registerOpenCodeEventSubscriber(id, type, event => this.handleDraftEvent(id, sessionId, client, event), true))
+    ];
+    const watcher = { controller, unsubscribe: () => unsubscribe.forEach(unsubscribe => unsubscribe()) };
+    this.eventWatchers.set(id, watcher);
+    void this.watchOpenCodeEvents(id, client, controller.signal).catch(error => {
       if (!controller.signal.aborted) {
         logger.error({ err: error, instanceId: id }, "OpenCode event watcher stopped unexpectedly");
       }
-      if (this.eventWatchers.get(id) === controller) this.eventWatchers.delete(id);
+      if (this.eventWatchers.get(id) === watcher) {
+        watcher.unsubscribe();
+        this.eventWatchers.delete(id);
+      }
     });
   }
 
   stopOpenCodeEventWatcher(id: string): void {
-    this.eventWatchers.get(id)?.abort();
+    const watcher = this.eventWatchers.get(id);
+    watcher?.controller.abort();
+    watcher?.unsubscribe();
     this.eventWatchers.delete(id);
+  }
+
+  subscribeOpenCodeEvent<T extends string>(id: string, type: T, subscriber: OpenCodeEventSubscriber<T>): () => void {
+    return this.registerOpenCodeEventSubscriber(id, type, subscriber, false);
+  }
+
+  private registerOpenCodeEventSubscriber<T extends string>(
+    id: string, type: T, subscriber: OpenCodeEventSubscriber<T>, reconnectOnError: boolean
+  ): () => void {
+    let subscribers = this.eventSubscribers.get(id);
+    if (!subscribers) {
+      subscribers = new Set();
+      this.eventSubscribers.set(id, subscribers);
+    }
+    const registered = {
+      handle: (event: OpenCodeEvent) => {
+        if (event.type === type) return subscriber({ ...event, type });
+      },
+      reconnectOnError
+    };
+    subscribers.add(registered);
+    return () => {
+      subscribers.delete(registered);
+      if (subscribers.size === 0 && this.eventSubscribers.get(id) === subscribers) {
+        this.eventSubscribers.delete(id);
+      }
+    };
+  }
+
+  private async dispatchOpenCodeEvent(id: string, event: OpenCodeEvent, signal: AbortSignal): Promise<void> {
+    const errors: unknown[] = [];
+    const subscribers = this.eventSubscribers.get(id);
+    if (!subscribers) return;
+    for (const subscriber of [...subscribers]) {
+      if (signal.aborted) return;
+      if (!subscribers.has(subscriber)) continue;
+      try {
+        await subscriber.handle(event);
+      } catch (error) {
+        logger.warn({ err: error, instanceId: id, eventType: event.type }, "OpenCode event subscriber failed");
+        if (subscriber.reconnectOnError) errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, "OpenCode event dispatch failed");
   }
 
   private async watchOpenCodeEvents(
     id: string,
-    sessionId: string,
     client: OpenCodeClient,
     signal: AbortSignal
   ): Promise<void> {
@@ -94,9 +157,7 @@ export class AgentInteractionService {
         await this.deliverUndeliveredPermissions(id);
         for await (const event of client.events(signal)) {
           if (signal.aborted) return;
-          if (event.type === "question.asked") await this.handleQuestionEvent(id, sessionId, event.properties);
-          if (event.type === "permission.asked") await this.handlePermissionEvent(id, sessionId, event.properties);
-          await this.handleDraftEvent(id, sessionId, client, event);
+          await this.dispatchOpenCodeEvent(id, event, signal);
         }
         if (!signal.aborted) logger.warn({ instanceId: id }, "OpenCode event stream ended; reconnecting");
       } catch (error) {
@@ -111,7 +172,7 @@ export class AgentInteractionService {
     id: string,
     sessionId: string,
     client: OpenCodeClient,
-    event: { type: string; properties: Record<string, unknown> }
+    event: OpenCodeEvent
   ): Promise<void> {
     const listener = this.draftListeners.get(id);
     if (!listener || listener.sessionId !== sessionId) return;

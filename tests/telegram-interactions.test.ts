@@ -57,9 +57,18 @@ it("persists and resolves Telegram question and permission replies against the a
     postPermission: vi.fn().mockResolvedValue("502")
   };
   const service = new AgentInteractionService(registry, telegram as never, new AgentActivityCoordinator(), vi.fn());
+  const observedQuestion = vi.fn();
+  const unsubscribe = service.subscribeOpenCodeEvent("agent", "question.asked", observedQuestion);
+  const draft = {
+    sessionId: "session", onText: vi.fn(), resolve: vi.fn(), reject: vi.fn(), text: "",
+    textParts: new Map(), reasoningParts: new Map(), activeReasoningPartId: undefined,
+    partTypes: new Map(), pendingDeltas: new Map(), assistantMessageIds: new Set()
+  };
+  (service as unknown as { draftListeners: Map<string, typeof draft> }).draftListeners.set("agent", draft);
   const fetchMock = vi.fn().mockImplementation(async () => new Response("true", { status: 200 }));
   vi.stubGlobal("fetch", fetchMock);
   const client = {
+    messages: vi.fn().mockResolvedValue([{ info: { role: "assistant" }, parts: [{ type: "text", text: "Final" }] }]),
     async *events(signal: AbortSignal) {
       yield { type: "question.asked", properties: {
         id: "question", sessionID: "session", questions: [{ question: "Continue?", options: [{ label: "Yes" }] }]
@@ -67,17 +76,29 @@ it("persists and resolves Telegram question and permission replies against the a
       yield { type: "permission.asked", properties: {
         id: "permission", sessionID: "session", permission: "write", patterns: ["file"], always: ["file"], metadata: {}
       } };
+      yield { type: "message.updated", properties: { info: { role: "assistant", id: "assistant" } } };
+      yield { type: "message.part.updated", properties: {
+        part: { sessionID: "session", id: "part", messageID: "assistant", type: "text", text: "Draft" }
+      } };
+      yield { type: "session.idle", properties: { sessionID: "other-session" } };
+      yield { type: "session.idle", properties: { sessionID: "session" } };
       await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     }
   };
   service.startOpenCodeEventWatcher("agent", client as never, "session");
   stopWatcher = () => service.stopOpenCodeEventWatcher("agent");
-  await vi.waitFor(() => expect(service.getPendingPermission("77", "502")).toBeDefined());
+  await vi.waitFor(() => expect(draft.resolve).toHaveBeenCalledWith("Final"));
 
   const question = service.getPendingQuestion("77", "501");
   const permission = service.getPendingPermission("77", "502");
   expect(question).toBeDefined();
   expect(permission).toBeDefined();
+  expect(draft.onText).toHaveBeenCalledWith("Draft");
+  expect(draft.resolve).toHaveBeenCalledOnce();
+  expect(client.messages).toHaveBeenCalledOnce();
+  expect(observedQuestion).toHaveBeenCalledOnce();
+  expect(observedQuestion).toHaveBeenCalledWith(expect.objectContaining({ type: "question.asked" }));
+  unsubscribe();
   expect(service.getPendingQuestion("78", "501")).toBeUndefined();
   await expect(service.replyToQuestion(question!, "456", "1")).rejects.toThrow("Telegram owner");
   await service.replyToQuestion(question!, "123", "1");
@@ -90,6 +111,85 @@ it("persists and resolves Telegram question and permission replies against the a
   expect(fetchMock).toHaveBeenCalledWith(
     "http://opencode/session/session/permissions/permission", expect.objectContaining({ body: JSON.stringify({ response: "always" }) })
   );
+});
+
+it("dispatches events to the correct agent across watcher restarts and reconnects", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "opencode-dispatch-"));
+  process.env.DATABASE_PATH = path.join(root, "db.sqlite");
+  vi.resetModules();
+  const [{ closeDatabase: close }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/db.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  closeDatabase = close;
+  const service = new AgentInteractionService(
+    { get: () => undefined } as never, {} as never, new AgentActivityCoordinator(), vi.fn()
+  );
+  const first = vi.fn();
+  const second = vi.fn();
+  const otherAgent = vi.fn();
+  const unsubscribe = service.subscribeOpenCodeEvent("agent", "session.status", first);
+  service.subscribeOpenCodeEvent("agent", "session.status", second);
+  service.subscribeOpenCodeEvent("other", "session.status", otherAgent);
+  const diff = vi.fn();
+  service.subscribeOpenCodeEvent("agent", "session.diff", diff);
+  const events = vi.fn(async function* (signal: AbortSignal) {
+    yield { type: "session.status", properties: { sessionID: "session", status: { type: "busy" } } };
+    yield { type: "session.diff", properties: { sessionID: "session", diff: [] } };
+    if (events.mock.calls.length === 2) return;
+    if (!signal.aborted) {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    }
+  });
+  const client = { events };
+  stopWatcher = () => service.stopOpenCodeEventWatcher("agent");
+
+  service.startOpenCodeEventWatcher("agent", client as never, "session");
+  await vi.waitFor(() => expect(diff).toHaveBeenCalledTimes(1));
+  expect(events).toHaveBeenCalledTimes(1);
+  expect(first).toHaveBeenCalledTimes(1);
+  expect(second).toHaveBeenCalledTimes(1);
+  expect(otherAgent).not.toHaveBeenCalled();
+
+  unsubscribe();
+  service.startOpenCodeEventWatcher("agent", client as never, "new-session");
+  await vi.waitFor(() => expect(diff).toHaveBeenCalledTimes(2));
+  expect(events).toHaveBeenCalledTimes(2);
+  expect(first).toHaveBeenCalledTimes(1);
+  expect(second).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(diff).toHaveBeenCalledTimes(3), { timeout: 2500 });
+  expect(events).toHaveBeenCalledTimes(3);
+  expect(first).toHaveBeenCalledTimes(1);
+  expect(second).toHaveBeenCalledTimes(3);
+});
+
+it("keeps the stream running when a subscriber fails", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "opencode-dispatch-error-"));
+  process.env.DATABASE_PATH = path.join(root, "db.sqlite");
+  vi.resetModules();
+  const [{ closeDatabase: close }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/db.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  closeDatabase = close;
+  const service = new AgentInteractionService(
+    { get: () => undefined } as never, {} as never, new AgentActivityCoordinator(), vi.fn()
+  );
+  const received = vi.fn();
+  const subsequent = vi.fn();
+  service.subscribeOpenCodeEvent("agent", "todo.updated", () => { throw new Error("subscriber failure"); });
+  service.subscribeOpenCodeEvent("agent", "todo.updated", received);
+  service.subscribeOpenCodeEvent("agent", "session.compacted", subsequent);
+  const events = vi.fn(async function* (signal: AbortSignal) {
+    yield { type: "todo.updated", properties: { sessionID: "session", todos: [] } };
+    yield { type: "session.compacted", properties: { sessionID: "session" } };
+    if (!signal.aborted) {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    }
+  });
+  service.startOpenCodeEventWatcher("agent", { events } as never, "session");
+  stopWatcher = () => service.stopOpenCodeEventWatcher("agent");
+  await vi.waitFor(() => expect(subsequent).toHaveBeenCalledOnce());
+  expect(received).toHaveBeenCalledOnce();
+  expect(events).toHaveBeenCalledOnce();
 });
 
 it("creates and persists a new selected session", async () => {

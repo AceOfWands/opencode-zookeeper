@@ -18,7 +18,7 @@ import {
   type GitRepositoryAction
 } from "./workspace.js";
 import { AgentActivityCoordinator } from "./activity.js";
-import { AgentInteractionService } from "./interactions.js";
+import { AgentInteractionService, type OpenCodeEventSubscriber } from "./interactions.js";
 import { AgentLifecycleService } from "./lifecycle.js";
 
 export type { AgentToolCapabilities, GitRepositoryAction } from "./workspace.js";
@@ -114,6 +114,10 @@ export class AgentManager {
 
   async stopDraft(id: string): Promise<void> {
     await this.interactions.stopDraft(id);
+  }
+
+  subscribeOpenCodeEvent<T extends string>(id: string, type: T, subscriber: OpenCodeEventSubscriber<T>): () => void {
+    return this.interactions.subscribeOpenCodeEvent(id, type, subscriber);
   }
 
   getPendingQuestion(channelId: string, threadTs: string): PendingAgentQuestion | undefined {

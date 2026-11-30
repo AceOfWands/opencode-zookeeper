@@ -177,6 +177,8 @@ OpenCode `question.asked` events are posted to the agent's topic with inline cho
 
 OpenCode `permission.asked` events are posted with the requested action, resource patterns, request metadata and inline buttons for Allow once, Deny and, when available, Always allow. Text replies with `allow once`, `deny` or `always allow` remain supported. Long questions and permissions are split across messages; reply to the final message.
 
+Each running agent uses one OpenCode event stream. Internal consumers and other subscribers can listen by event type through `AgentManager.subscribeOpenCodeEvent`; the returned function unsubscribes. Subscriptions persist across stream reconnections and session changes until explicitly removed. Events are delivered sequentially; subscriber errors are logged without interrupting the stream. Event properties are untrusted and must be validated by consumers.
+
 Telegram updates are acknowledged when dispatched, so a process crash can interrupt an in-flight message. The bot does not automatically destroy agents when topics are deleted manually; delete the agent through the management API or UI before deleting its topic, so the orchestrator can clean up both.
 
 ## Autonomy
