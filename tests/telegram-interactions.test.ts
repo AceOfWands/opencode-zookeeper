@@ -351,6 +351,63 @@ it("handles legacy session details with no model without failing", async () => {
   await expect(service.getCurrentModel("agent")).resolves.toBeUndefined();
 });
 
+it.each(["v1", "v2"] as const)("compacts the selected session with the %s API", async version => {
+  root = await mkdtemp(path.join(os.tmpdir(), "telegram-compact-"));
+  const [{ config }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/config.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  config.instanceRoot = root;
+  const registry = {
+    get: () => ({ status: "running", containerId: "container", opencodeUrl: "http://opencode" }),
+    getOpenCodePassword: () => "password"
+  };
+  await mkdir(path.join(root, "agent"), { recursive: true });
+  await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+    identityFingerprint: "test", sessionId: "selected-session"
+  }));
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/api/info")) return new Response(version === "v2" ? "{}" : "Not found", { status: version === "v2" ? 200 : 404 });
+    if (url.endsWith("/info")) return new Response("Not found", { status: 404 });
+    if (url.endsWith("/message")) return new Response(JSON.stringify([
+      { info: { role: "user", model: { providerID: "old", modelID: "old" } } },
+      { info: { role: "user", model: { providerID: "provider", modelID: "model" } } }
+    ]));
+    if (init?.method === "POST") return new Response(version === "v2" ? '{"data":{}}' : "true");
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const service = new AgentInteractionService(
+    registry as never, {} as never, new AgentActivityCoordinator(), async () => undefined
+  );
+  await service.compactSession("agent");
+  expect(fetchMock).toHaveBeenCalledWith(
+    `http://opencode${version === "v2" ? "/api/session/selected-session/compact" : "/session/selected-session/summarize"}`,
+    expect.objectContaining({ body: JSON.stringify(version === "v2" ? {} : { providerID: "provider", modelID: "model" }) })
+  );
+  if (version === "v1") {
+    await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+      identityFingerprint: "test", sessionId: "selected-session",
+      legacySessionModels: [{ sessionId: "selected-session", model: { providerID: "chosen", modelID: "chosen-model" } }]
+    }));
+    fetchMock.mockClear();
+    await service.compactSession("agent");
+    expect(fetchMock).toHaveBeenCalledWith("http://opencode/session/selected-session/summarize", expect.objectContaining({
+      body: JSON.stringify({ providerID: "chosen", modelID: "chosen-model" })
+    }));
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/message"))).toBe(false);
+    await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+      identityFingerprint: "test", sessionId: "selected-session"
+    }));
+    fetchMock.mockImplementation(async (input: unknown) => {
+      if (String(input).endsWith("/info")) return new Response("Not found", { status: 404 });
+      if (String(input).endsWith("/message")) return new Response("[]");
+      throw new Error(`Unexpected request: ${String(input)}`);
+    });
+    await expect(service.compactSession("agent")).rejects.toThrow("No model is available for this session");
+  }
+});
+
 it("persists legacy model selections per session and sends them with prompts", async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "telegram-legacy-model-selection-"));
   const [{ config }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([

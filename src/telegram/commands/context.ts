@@ -20,6 +20,7 @@ export interface InteractionCallbacks {
   listModels: (instanceId: string) => Promise<Array<{ providerId: string; providerName: string; modelId: string; modelName: string }>>;
   setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
   selectSession: (instanceId: string, sessionId: string) => Promise<{ id: string; title?: string }>;
+  compactSession: (instanceId: string) => Promise<void>;
   deleteSession: (instanceId: string, sessionId: string) => Promise<{ id: string; title?: string } | undefined>;
   listSessions: (instanceId: string, limit?: number, cursor?: string, search?: string) => Promise<{
     data?: Array<{ id: string; title?: string; createdAt?: string | number; time?: { created?: number; updated?: number } }>;

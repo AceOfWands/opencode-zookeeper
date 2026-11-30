@@ -148,6 +148,34 @@ export async function listSessions(
   await loadSessions(context, topicId, instance, undefined, "list");
 }
 
+export async function compactSession(
+  context: Pick<TelegramCommandContext, "send" | "requireAgent" | "sessionGuard"> & {
+    callbacks: Pick<InteractionCallbacks, "compactSession">;
+  },
+  { topicId, args }: TelegramCommandInput
+): Promise<void> {
+  const instance = await context.requireAgent(topicId);
+  if (!instance || !topicId) return;
+  if (args.length !== 0) {
+    await context.send(topicId, "Usage: /compact");
+    return;
+  }
+  if (context.sessionGuard.isSwitchBlocked(topicId)) {
+    await context.send(topicId, "Wait for the current interaction to finish before compacting the session.");
+    return;
+  }
+  await context.sessionGuard.enqueuePrompt(topicId, async () => {
+    try {
+      await context.callbacks.compactSession(instance.id);
+    } catch (error) {
+      logger.error({ err: error, topicId, instanceId: instance.id }, "Compact OpenCode session failed");
+      await context.send(topicId, "Could not compact the session. Check the orchestrator logs and select a model if needed.");
+      return;
+    }
+    await context.send(topicId, "Session compaction requested.");
+  });
+}
+
 export async function searchSessions(
   context: SessionCommandContext,
   { topicId, args }: TelegramCommandInput
@@ -297,6 +325,10 @@ export async function handleSessionPageCallback(
 export const listSessionsCommand: TelegramCommand = {
   name: "list_sessions", aliases: ["list-sessions"], description: "List sessions for this agent",
   menu: [{ category: "Sessions", id: "list-sessions", label: "List sessions", command: "/list_sessions" }], handler: listSessions
+};
+export const compactSessionCommand: TelegramCommand = {
+  name: "compact", aliases: [], description: "Compact the current OpenCode session",
+  menu: [{ category: "Sessions", id: "compact-session", label: "Compact session", command: "/compact" }], handler: compactSession
 };
 export const searchSessionsCommand: TelegramCommand = {
   name: "search_session", aliases: ["search-session"], description: "Search sessions by title",

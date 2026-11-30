@@ -16,7 +16,10 @@ export interface OpenCodeSessionsResponse {
   sessions?: OpenCodeSession[];
   cursor?: { next?: string; previous?: string };
 }
-export interface OpenCodeMessage { info?: { id?: string; role?: string }; parts?: Array<{ type?: string; text?: string }> }
+export interface OpenCodeMessage {
+  info?: { id?: string; role?: string; model?: OpenCodePromptModel };
+  parts?: Array<{ type?: string; text?: string }>;
+}
 export interface OpenCodeModel { id?: string; name?: string }
 export interface OpenCodePromptModel { providerID: string; modelID: string }
 export interface OpenCodeProvider { id: string; name: string; models?: Record<string, OpenCodeModel> }
@@ -284,6 +287,20 @@ export class OpenCodeClient {
       throw new Error(`OpenCode DELETE ${route} did not delete the session`);
     }
   }
+  async compactSession(sessionId: string, model?: OpenCodePromptModel): Promise<void> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}/compact`);
+    if (version === "v2") {
+      await this.request("POST", `/api/session/${encodedId}/compact`, {});
+      return;
+    }
+    if (!model) throw new Error("A model is required to compact a legacy OpenCode session");
+    const route = `/session/${encodedId}/summarize`;
+    const result = await this.request<unknown>("POST", route, model);
+    if (result === false || (isRecord(result) && result.data === false)) {
+      throw new Error(`OpenCode POST ${route} did not compact the session`);
+    }
+  }
   async switchSessionModel(sessionId: string, providerId: string, modelId: string): Promise<void> {
     const encodedId = encodeURIComponent(sessionId);
     const version = await this.ensureApiVersion(`/api/session/${encodedId}/model`);
@@ -328,13 +345,13 @@ export class OpenCodeClient {
       : `/session/${encodedId}/abort`;
     return this.request("POST", route);
   }
-  async messages(sessionId: string, limit = 20): Promise<OpenCodeMessage[]> {
+  async messages(sessionId: string, limit?: number): Promise<OpenCodeMessage[]> {
     const encodedId = encodeURIComponent(sessionId);
     const version = await this.ensureApiVersion(`/api/session/${encodedId}/message`);
     const baseRoute = version === "v2"
       ? `/api/session/${encodedId}/message`
       : `/session/${encodedId}/message`;
-    return this.request("GET", `${baseRoute}?limit=${limit}`);
+    return this.request("GET", limit === undefined ? baseRoute : `${baseRoute}?limit=${limit}`);
   }
   async replyQuestion(questionId: string, answers: string[][]): Promise<boolean> {
     const encodedId = encodeURIComponent(questionId);

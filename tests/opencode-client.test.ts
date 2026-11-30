@@ -1,6 +1,31 @@
 import { expect, it, vi } from "vitest";
 import { OpenCodeClient } from "../src/opencode/client.js";
 
+it.each(["v1", "v2"] as const)("requests session compaction using the %s API", async version => {
+  const fetchMock = vi.fn(async () => new Response(version === "v1" ? "true" : '{"data":{}}'));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = version;
+    await client.compactSession("session/1", { providerID: "provider", modelID: "model" });
+    expect(fetchMock).toHaveBeenCalledWith(
+      `http://localhost${version === "v2" ? "/api/session/session%2F1/compact" : "/session/session%2F1/summarize"}`,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify(version === "v2" ? {} : { providerID: "provider", modelID: "model" })
+      })
+    );
+    if (version === "v1") {
+      fetchMock.mockResolvedValueOnce(new Response("false"));
+      await expect(client.compactSession("session/1", { providerID: "provider", modelID: "model" }))
+        .rejects.toThrow("did not compact");
+      await expect(client.compactSession("session/1")).rejects.toThrow("model is required");
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each(["v1", "v2"] as const)("deletes an encoded session using the %s API and rejects a false result", async version => {
   const fetchMock = vi.fn(async () => new Response("true", { status: 200 }));
   vi.stubGlobal("fetch", fetchMock);

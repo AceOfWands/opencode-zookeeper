@@ -460,6 +460,23 @@ export class AgentInteractionService {
     });
   }
 
+  async compactSession(instanceId: string): Promise<void> {
+    await this.withOpenCodeClient(instanceId, async client => {
+      const state = JSON.parse(await fs.readFile(this.stateFile(instanceId), "utf8")) as InstanceState;
+      const sessionId = state.sessionId;
+      if (!sessionId) throw new Error("OpenCode session state is missing");
+      let model = legacyModelForSession(state, sessionId);
+      if (await client.getApiVersion() === "v1" && !model) {
+        const messages = await client.messages(sessionId);
+        model = messages.reverse().find(message =>
+          message.info?.role === "user" && message.info.model?.providerID && message.info.model.modelID
+        )?.info?.model;
+        if (!model) throw new Error("No model is available for this session; select one with /models first");
+      }
+      await client.compactSession(sessionId, model);
+    });
+  }
+
   async selectSession(instanceId: string, sessionId: string): Promise<OpenCodeSession> {
     return await this.withOpenCodeClient(instanceId, async client => {
       let session!: OpenCodeSession;

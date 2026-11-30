@@ -73,6 +73,7 @@ function setup() {
     authorizeProviderOAuth: vi.fn(),
     completeProviderOAuth: vi.fn(),
     createNewSession: vi.fn(async () => ({ id: "session-new", title: "Agent - agent-7" })),
+    compactSession: vi.fn(async () => {}),
     listSessions: vi.fn(async () => ({ data: [] })),
     selectSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId, title: "Selected session" })),
     deleteSession: vi.fn(async (_instanceId: string, _sessionId: string): Promise<{ id: string; title?: string } | undefined> => undefined),
@@ -300,7 +301,7 @@ describe("Telegram private topics", () => {
 
   it.each([
     "/status", "/agent_restart", "/agent_stop", "/agent_start", "/model", "/models", "/new_session",
-    "/list_sessions", "/search_session query", "/delete_session", "/agent_oauth providers"
+    "/list_sessions", "/search_session query", "/delete_session", "/compact", "/agent_oauth providers"
   ])("rejects %s outside an agent topic", async command => {
     const { gateway, sent } = setup();
     await gateway.handleUpdate(message(99, command));
@@ -317,6 +318,7 @@ describe("Telegram private topics", () => {
     ["/agent_start extra", "Usage: /agent_start"],
     ["/model extra", "Usage: /model"],
     ["/new_session extra", "Usage: /new_session"],
+    ["/compact extra", "Usage: /compact"],
     ["/list_sessions extra", "Usage: /list_sessions"],
     ["/search_session", "Usage: /search_session QUERY"],
     ["/models set invalid", "Usage: /models set <provider>/<model-id>"],
@@ -337,6 +339,7 @@ describe("Telegram private topics", () => {
     ["listSessions", "/list_sessions", "Could not list sessions. Check the orchestrator logs."],
     ["listSessions", "/search_session query", "Could not search sessions. Check the orchestrator logs."],
     ["listSessions", "/delete_session", "Could not list sessions for deletion. Check the orchestrator logs."],
+    ["compactSession", "/compact", "Could not compact the session. Check the orchestrator logs and select a model if needed."],
     ["setModel", "/models set provider/model", "Could not set the model. Check the orchestrator logs."],
     ["listModels", "/models", "I could not process that message. Please check the format and orchestrator logs."],
     ["listProviderAuth", "/agent_oauth providers", "I could not process that message. Please check the format and orchestrator logs."],
@@ -347,6 +350,31 @@ describe("Telegram private topics", () => {
     callbacks[callback].mockRejectedValueOnce(new Error("failure"));
     await gateway.handleUpdate(message(7, command));
     expect(sent().at(-1).text).toBe(expected);
+  });
+
+  it("requests compaction for the agent in the topic and registers it in the menu", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/compact"));
+    expect(callbacks.compactSession).toHaveBeenCalledWith("agent-7");
+    expect(sent().at(-1).text).toBe("Session compaction requested.");
+    const { findTelegramCommand, getTelegramMenuCategories } = await import("../src/telegram/commands/registry.js");
+    expect(findTelegramCommand("compact")).toBeDefined();
+    expect(getTelegramMenuCategories().find(category => category.name === "Sessions")?.commands)
+      .toContainEqual({ id: "compact-session", label: "Compact session", command: "/compact" });
+  });
+
+  it("blocks compaction while an agent prompt is running", async () => {
+    const { gateway, callbacks, onMessage, sent } = setup();
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    onMessage.mockImplementationOnce(async () => { await pending; return "done"; });
+    const prompt = gateway.handleUpdate(message(7, "hello"));
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalled());
+    await gateway.handleUpdate(message(7, "/compact"));
+    expect(callbacks.compactSession).not.toHaveBeenCalled();
+    expect(sent().at(-1).text).toBe("Wait for the current interaction to finish before compacting the session.");
+    finish();
+    await prompt;
   });
 
   it("explains when a provider does not support OAuth", async () => {

@@ -83,6 +83,10 @@ export class AgentManager {
     return await this.interactions.listSessions(instanceId, limit, cursor, search);
   }
 
+  async compactSession(instanceId: string): Promise<void> {
+    await this.interactions.compactSession(instanceId);
+  }
+
   async deleteSession(instanceId: string, sessionId: string) {
     return await this.interactions.deleteSession(instanceId, sessionId);
   }
