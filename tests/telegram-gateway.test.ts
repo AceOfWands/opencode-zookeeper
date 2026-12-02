@@ -128,12 +128,36 @@ describe("Telegram private topics", () => {
     await expect(sendDraft("7", 1, "draft")).resolves.toBeUndefined();
   });
 
-  it("streams reasoning in the draft and sends the final text through the same draft before persisting it", async () => {
+  it("falls back to plain draft text if Telegram rejects its HTML markup", async () => {
+    const { gateway, fetchMock, sent } = setup();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: false,
+      description: "Bad Request: can't parse entities"
+    }), { status: 400 }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: true,
+      result: true
+    }), { status: 200 }));
+
+    const sendDraft = (gateway as unknown as {
+      sendDraft(topicId: string, draftId: number, text: string, htmlText?: string): Promise<void>;
+    }).sendDraft.bind(gateway);
+
+    await expect(sendDraft("7", 1, "Let me think\n> Reasoning", "Let me think\n<blockquote>Reasoning"))
+      .resolves.toBeUndefined();
+    expect(sent()).toEqual([
+      expect.objectContaining({ text: "Let me think\n<blockquote>Reasoning", parse_mode: "HTML" }),
+      expect.objectContaining({ text: "Let me think\n> Reasoning" })
+    ]);
+  });
+
+  it("streams recent reasoning as a quote and sends the final text unchanged", async () => {
     const { gateway, onMessage, sent } = setup();
+    const reasoning = Array.from({ length: 17 }, (_value, index) => `Reasoning line ${index + 1}`).join("\n");
     onMessage.mockImplementation(async (_instanceId: string, _text: string, draft?: {
-      onText: (text: string) => Promise<void>;
+      onText: (text: string, kind?: "reasoning") => Promise<void>;
     }) => {
-      await draft?.onText("Sto ragionando");
+      await draft?.onText(reasoning, "reasoning");
       await new Promise(resolve => setTimeout(resolve, 350));
       await draft?.onText("Risposta finale");
       await new Promise(resolve => setTimeout(resolve, 350));
@@ -143,10 +167,15 @@ describe("Telegram private topics", () => {
     await gateway.handleUpdate(message(7, "domanda"));
 
     const draftPayloads = sent().filter(payload => "draft_id" in payload);
-    expect(draftPayloads.some(payload => payload.text === "Sto ragionando")).toBe(true);
-    expect(draftPayloads.findIndex(payload => payload.text === "Sto ragionando"))
+    const reasoningDraft = draftPayloads.find(payload => payload.parse_mode === "HTML");
+    expect(reasoningDraft?.text).toBe(
+      `Let me think\n<blockquote>${Array.from({ length: 15 }, (_value, index) => `Reasoning line ${index + 3}`).join("\n")}</blockquote>`
+    );
+    expect(draftPayloads.findIndex(payload => payload.parse_mode === "HTML"))
       .toBeLessThan(draftPayloads.findIndex(payload => payload.text === "Risposta finale"));
 
+    const finalDraft = draftPayloads.find(payload => payload.text === "Risposta finale");
+    expect(finalDraft?.parse_mode).toBeUndefined();
     const finalPayload = sent().find(payload =>
       !("draft_id" in payload) && payload.text === "Risposta finale");
     expect(finalPayload).toBeDefined();

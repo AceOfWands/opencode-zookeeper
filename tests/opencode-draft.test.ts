@@ -3,7 +3,7 @@ import { AgentInteractionService } from "../src/agents/interactions.js";
 
 type DraftListener = {
   sessionId: string;
-  onText: (text: string) => void | Promise<void>;
+  onText: (text: string, kind?: "reasoning") => void | Promise<void>;
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   text: string;
@@ -16,7 +16,7 @@ type DraftListener = {
 };
 
 function createDraftHarness() {
-  const onText = vi.fn(async (_text: string) => undefined);
+  const onText = vi.fn(async (_text: string, _kind?: "reasoning") => undefined);
   const service = new AgentInteractionService(
     {} as never,
     {} as never,
@@ -103,6 +103,7 @@ it("streams reasoning and text by part ID without including the user message", a
     }
   });
   expect(onText.mock.calls.at(-1)?.[0]).toBe("Sto ragionando.");
+  expect(onText.mock.calls.at(-1)?.[1]).toBe("reasoning");
 
   await handleDraftEvent("agent-1", "session-1", {} as never, {
     type: "message.part.updated",
@@ -140,6 +141,7 @@ it("streams reasoning and text by part ID without including the user message", a
 
   expect(listener.text).toBe("La Battaglia");
   expect(onText.mock.calls.at(-1)?.[0]).toBe("La Battaglia");
+  expect(onText.mock.calls.at(-1)?.[1]).toBeUndefined();
 });
 
 it("ignores deltas from other sessions and non-text fields", async () => {
@@ -201,6 +203,7 @@ it("shows reasoning and thinking snapshots even when step-start is missing", asy
 
   expect(listener.reasoningParts.get("reasoning-part")).toBe("Reasoning visibile");
   expect(onText.mock.calls.at(-1)?.[0]).toBe("Reasoning visibile");
+  expect(onText.mock.calls.at(-1)?.[1]).toBe("reasoning");
 
   await handleDraftEvent("agent-1", "session-1", {} as never, {
     type: "message.part.updated",
@@ -217,6 +220,7 @@ it("shows reasoning and thinking snapshots even when step-start is missing", asy
   });
 
   expect(onText.mock.calls.at(-1)?.[0]).toContain("Thinking visibile");
+  expect(onText.mock.calls.at(-1)?.[1]).toBe("reasoning");
 });
 
 it("replaces an older reasoning part with the latest reasoning part", async () => {
@@ -236,6 +240,7 @@ it("replaces an older reasoning part with the latest reasoning part", async () =
     }
   });
   expect(onText.mock.calls.at(-1)?.[0]).toBe("Primo ragionamento");
+  expect(onText.mock.calls.at(-1)?.[1]).toBe("reasoning");
 
   await handleDraftEvent("agent-1", "session-1", {} as never, {
     type: "message.part.updated",
@@ -252,4 +257,5 @@ it("replaces an older reasoning part with the latest reasoning part", async () =
   });
 
   expect(onText.mock.calls.at(-1)?.[0]).toBe("Nuovo ragionamento");
+  expect(onText.mock.calls.at(-1)?.[1]).toBe("reasoning");
 });

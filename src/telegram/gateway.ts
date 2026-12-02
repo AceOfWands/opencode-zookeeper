@@ -9,6 +9,7 @@ import type {
 } from "../opencode/client.js";
 import { AudioTranscriber } from "./audio-transcriber.js";
 import {
+  escapeHtml,
   renderTelegramHtml,
   splitTelegramHtml,
   splitTelegramText,
@@ -113,7 +114,7 @@ export class TelegramGateway {
     private readonly onMessage: (
       instanceId: string,
       text: string,
-      draft?: { onText: (text: string) => void | Promise<void> },
+      draft?: { onText: (text: string, kind?: "reasoning") => void | Promise<void> },
       attachment?: { filename: string; content: Buffer }
     ) => Promise<string | void>,
     private readonly createAgent: (identityId: string, displayName: string) => Promise<AgentInstance>,
@@ -330,7 +331,8 @@ export class TelegramGateway {
   private async sendDraft(
     topicId: string,
     draftId: number,
-    text: string
+    text: string,
+    htmlText?: string
   ): Promise<void> {
     const queueKey = `${config.TELEGRAM_OWNER_USER_ID}:${topicId}`;
     const previous = this.draftQueues.get(queueKey) ?? Promise.resolve();
@@ -341,36 +343,44 @@ export class TelegramGateway {
         await new Promise(resolve => setTimeout(resolve, minimumIntervalMs - elapsed));
       }
 
-      const payload = {
+      const basePayload = {
         chat_id: config.TELEGRAM_OWNER_USER_ID,
         message_thread_id: Number(topicId),
         draft_id: draftId,
-        text,
         can_stop: true,
         keep_on_stop: true
       };
-      try {
-        await this.api("sendMessageDraft", payload);
-        this.lastDraftSentAt.set(queueKey, Date.now());
-      } catch (error) {
-        const retryAfterMatch = error instanceof Error
-          ? /retry after (\d+)/i.exec(error.message)
-          : null;
-        if (retryAfterMatch) {
+      const send = async (payload: object): Promise<void> => {
+        try {
+          await this.api("sendMessageDraft", payload);
+        } catch (error) {
+          const retryAfterMatch = error instanceof Error
+            ? /retry after (\d+)/i.exec(error.message)
+            : null;
+          if (!retryAfterMatch) throw error;
           const retryAfterMs = (Number(retryAfterMatch[1]) + 1) * 1000;
           await new Promise(resolve => setTimeout(resolve, retryAfterMs));
           try {
             await this.api("sendMessageDraft", payload);
-            this.lastDraftSentAt.set(queueKey, Date.now());
           } catch (retryError) {
             if (retryError instanceof Error
               && /Too Many Requests: retry after \d+/i.test(retryError.message)) return;
             throw retryError;
           }
-          return;
         }
-        throw error;
+      };
+      if (htmlText && config.TELEGRAM_MESSAGE_FORMAT_MODE === "markdown") {
+        try {
+          await send({ ...basePayload, text: htmlText, parse_mode: "HTML" });
+        } catch (error) {
+          if (!isTelegramMarkupParseError(error)) throw error;
+          logger.warn({ err: error, topicId, draftId }, "Telegram draft markup failed; retrying as plain text");
+          await send({ ...basePayload, text });
+        }
+      } else {
+        await send({ ...basePayload, text });
       }
+      this.lastDraftSentAt.set(queueKey, Date.now());
     });
     this.draftQueues.set(queueKey, operation);
     try {
@@ -722,16 +732,26 @@ export class TelegramGateway {
         await this.sendDraft(topicId, draftId, "");
         let draftTimer: ReturnType<typeof setTimeout> | undefined;
         let lastDraftText = "";
-        let latestDraftText = "";
+        let latestDraft: { text: string; htmlText?: string } = { text: "" };
         let hasSentDraftUpdate = false;
-        const updateDraft = async (text: string) => {
-          const nextText = text.trim() || "";
+        const updateDraft = async (text: string, kind?: "reasoning") => {
+          let nextText = text.trim();
+          let htmlText: string | undefined;
+          if (kind === "reasoning" && nextText) {
+            const recentLines = nextText.split(/\r\n?|\n/).slice(-15).join("\n").slice(-3500).trimStart();
+            const quotedLines = recentLines.split("\n").map(line => `> ${line}`).join("\n");
+            nextText = `Let me think\n${quotedLines}`;
+            htmlText = `Let me think\n<blockquote>${escapeHtml(recentLines)}</blockquote>`;
+          }
           if (nextText === lastDraftText) return;
           lastDraftText = nextText;
-          latestDraftText = nextText.slice(0, MAX_MESSAGE_LENGTH);
+          latestDraft = {
+            text: nextText.slice(0, MAX_MESSAGE_LENGTH),
+            ...(htmlText ? { htmlText } : {})
+          };
           if (!hasSentDraftUpdate) {
             hasSentDraftUpdate = true;
-            await this.sendDraft(topicId, draftId, latestDraftText).catch(error => {
+            await this.sendDraft(topicId, draftId, latestDraft.text, latestDraft.htmlText).catch(error => {
               logger.warn({ err: error, topicId, draftId }, "Telegram draft update failed");
             });
             return;
@@ -739,7 +759,7 @@ export class TelegramGateway {
           if (draftTimer) return;
           draftTimer = setTimeout(() => {
             draftTimer = undefined;
-            void this.sendDraft(topicId, draftId, latestDraftText).catch(error => {
+            void this.sendDraft(topicId, draftId, latestDraft.text, latestDraft.htmlText).catch(error => {
               logger.warn({ err: error, topicId, draftId }, "Telegram draft update failed");
             });
           }, 300);

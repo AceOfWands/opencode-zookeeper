@@ -51,7 +51,7 @@ export class AgentInteractionService {
   }>>();
   private readonly draftListeners = new Map<string, {
     sessionId: string;
-    onText: (text: string) => void | Promise<void>;
+    onText: (text: string, kind?: "reasoning") => void | Promise<void>;
     resolve: (text: string) => void;
     reject: (error: Error) => void;
     text: string;
@@ -282,10 +282,10 @@ export class AgentInteractionService {
         if (partType === "reasoning") listener.activeReasoningPartId = partId;
         if (partType === "text") listener.activeReasoningPartId = undefined;
         listener.text = [...listener.textParts.values()].join("\n").trim();
-        await listener.onText(listener.text
-          || (listener.activeReasoningPartId
-            ? listener.reasoningParts.get(listener.activeReasoningPartId) ?? ""
-            : ""));
+        if (listener.text) await listener.onText(listener.text);
+        else if (listener.activeReasoningPartId) {
+          await listener.onText(listener.reasoningParts.get(listener.activeReasoningPartId) ?? "", "reasoning");
+        } else await listener.onText("");
         return;
       }
 
@@ -311,10 +311,10 @@ export class AgentInteractionService {
       if (partType === "text") listener.activeReasoningPartId = undefined;
       parts.set(partId, (parts.get(partId) ?? "") + event.properties.delta);
       listener.text = [...listener.textParts.values()].join("\n").trim();
-      await listener.onText(listener.text
-        || (listener.activeReasoningPartId
-          ? listener.reasoningParts.get(listener.activeReasoningPartId) ?? ""
-          : ""));
+      if (listener.text) await listener.onText(listener.text);
+      else if (listener.activeReasoningPartId) {
+        await listener.onText(listener.reasoningParts.get(listener.activeReasoningPartId) ?? "", "reasoning");
+      } else await listener.onText("");
     }
 
     if (event.type === "message.updated") {
@@ -657,7 +657,7 @@ export class AgentInteractionService {
   async sendMessage(
     id: string,
     text: string,
-    draft?: { onText: (text: string) => void | Promise<void> },
+    draft?: { onText: (text: string, kind?: "reasoning") => void | Promise<void> },
     attachment?: { filename: string; content: Buffer }
   ): Promise<string> {
     this.activity.begin(id);

@@ -110,7 +110,7 @@ export class AgentManager {
   async sendMessage(
     id: string,
     text: string,
-    draft?: { onText: (text: string) => void | Promise<void> },
+    draft?: { onText: (text: string, kind?: "reasoning") => void | Promise<void> },
     attachment?: { filename: string; content: Buffer }
   ): Promise<string> {
     return this.interactions.sendMessage(id, text, draft, attachment);
