@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.svg" alt="OpenCode Agent Orchestrator logo" width="180" style="border-radius: 16px">
+</p>
+
 # OpenCode Agent Orchestrator
 
 TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a dedicated topic in the owner's private Telegram bot chat. It supports an identity catalog, per-instance workspaces, optional SSH key mounts, repository bootstrap, OpenCode skills, SQLite metadata, Docker Engine API (including Podman's Docker-compatible API), and opt-in proactive scheduling.
