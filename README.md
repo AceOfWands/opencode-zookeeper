@@ -172,6 +172,8 @@ Incoming messages in the owner's mapped private-chat topics are routed to the co
 
 Assistant replies support Telegram rich text by default. `TELEGRAM_MESSAGE_FORMAT_MODE=markdown` renders headings, bold, italics, strikethrough, inline/code blocks, links and lists. Set it to `raw` to send the original plain text without Telegram markup. Rendering failures fall back to plain text automatically.
 
+Completed OpenCode edit, write and apply_patch calls are reported in the agent topic, with addition and deletion counts when available. `DIFF_SHARE_FILE=true` (default) attaches available diffs as UTF-8 text files; set it to `false` to send only summaries and counts, without diff or content attachments. For `write` calls without a diff, newly created files get a diff and counts based on the requested content; otherwise the requested content is attached only when file sharing is enabled, and counts are unavailable. OpenCode may format the resulting file, so the attachment and counts can differ from its final contents. `DIFF_FILE_MAX_KB` limits the attachment size in KiB (default 100, maximum 51200); unavailable or oversized attachments receive a text-only notice.
+
 In an agent topic, `/delete_session` lists sessions with individual delete buttons. Add text, for example `/delete_session auth`, to filter by title. Deleting the selected session creates and selects a replacement first. Deletion is unavailable while an interaction is in progress or a question or permission is pending.
 
 

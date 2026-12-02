@@ -9,6 +9,7 @@ import { AgentPermissionRegistry, type PendingAgentPermission } from "./permissi
 import { parseQuestionAnswers } from "./question-answers.js";
 import { legacyModelForSession, updateInstanceState, type InstanceState } from "../instance-state.js";
 import { AgentActivityCoordinator } from "./activity.js";
+import { describeToolEdit, isFinishedFileTool, newFileDiff, prepareDiffFile, prepareTextFile, toolCounts } from "./tool-diff.js";
 import type { ContainerRuntime } from "../runtime/container-runtime.js";
 import {
   isOpenCodePermissionRequest,
@@ -43,6 +44,7 @@ export class AgentInteractionService {
   private readonly questions = new AgentQuestionRegistry();
   private readonly permissions = new AgentPermissionRegistry();
   private readonly eventWatchers = new Map<string, { controller: AbortController; unsubscribe: () => void }>();
+  private readonly sentToolCalls = new Map<string, Set<string>>();
   private readonly eventSubscribers = new Map<string, Set<{
     handle: (event: OpenCodeEvent) => void | Promise<void>;
     reconnectOnError: boolean;
@@ -79,6 +81,7 @@ export class AgentInteractionService {
     const unsubscribe = [
       this.registerOpenCodeEventSubscriber(id, "question.asked", event => this.handleQuestionEvent(id, sessionId, event.properties), true),
       this.registerOpenCodeEventSubscriber(id, "permission.asked", event => this.handlePermissionEvent(id, sessionId, event.properties), true),
+      this.registerOpenCodeEventSubscriber(id, "message.part.updated", event => this.handleToolEvent(id, sessionId, event), false),
       ...(["message.part.updated", "message.part.delta", "message.updated", "session.idle"] as const)
         .map(type => this.registerOpenCodeEventSubscriber(id, type, event => this.handleDraftEvent(id, sessionId, client, event), true))
     ];
@@ -91,6 +94,7 @@ export class AgentInteractionService {
       if (this.eventWatchers.get(id) === watcher) {
         watcher.unsubscribe();
         this.eventWatchers.delete(id);
+        this.sentToolCalls.delete(id);
       }
     });
   }
@@ -100,6 +104,65 @@ export class AgentInteractionService {
     watcher?.controller.abort();
     watcher?.unsubscribe();
     this.eventWatchers.delete(id);
+    this.sentToolCalls.delete(id);
+  }
+
+  private async handleToolEvent(id: string, sessionId: string, event: OpenCodeEvent): Promise<void> {
+    const part = event.properties.part;
+    if (!isFinishedFileTool(part) || part.sessionID !== sessionId) return;
+    const seen = this.sentToolCalls.get(id) ?? new Set<string>();
+    this.sentToolCalls.set(id, seen);
+    if (seen.has(part.callID)) return;
+
+    const topicId = this.registry.get(id)?.telegramTopicId;
+    if (!topicId) throw new Error("Cannot deliver a tool diff without a Telegram topic");
+    const description = describeToolEdit(part, config.DIFF_SHARE_FILE);
+    const metadata = part.state.metadata;
+    if (!config.DIFF_SHARE_FILE) {
+      const notice = !toolCounts(part) ? "\nDiff counts unavailable."
+        : part.tool === "write" && metadata?.exists === false
+          ? "\nCounts are based on requested content; formatting may change them." : "";
+      await this.telegram.postMessage(topicId, `${description}${notice}`);
+      seen.add(part.callID);
+      return;
+    }
+    let diff = typeof metadata?.diff === "string" ? metadata.diff : "";
+    const writeContent = part.tool === "write" && typeof part.state.input?.content === "string"
+      ? part.state.input.content : undefined;
+    let caption = description;
+    if (!diff && writeContent !== undefined && metadata?.exists === false) {
+      diff = newFileDiff(writeContent);
+      if (diff) caption = `New file: requested content; formatting may change it.\n${description}`;
+    }
+    if (part.tool === "apply_patch" && Array.isArray(metadata?.files) && metadata.files.length) {
+      const sections = metadata.files.map((file: unknown, index: number) => {
+        if (typeof file !== "object" || file === null || Array.isArray(file)) {
+          throw new Error("Malformed apply_patch file metadata");
+        }
+        const record = file as Record<string, unknown>;
+        const name = [record.relativePath, record.filePath, record.file]
+          .find(value => typeof value === "string" && value.length > 0) ?? `file ${index + 1}`;
+        const patch = typeof record.patch === "string" ? record.patch : record.diff;
+        return `File: ${name}\n${typeof patch === "string" && patch.trim() ? patch : "(diff unavailable)"}`;
+      });
+      diff = sections.join("\n\n");
+    }
+    const filePath = part.tool === "apply_patch" ? "changes"
+      : typeof part.state.input?.filePath === "string" ? part.state.input.filePath : description;
+    const file = diff
+      ? prepareDiffFile(diff, filePath)
+      : writeContent !== undefined ? prepareTextFile(writeContent, filePath) : null;
+    if (file) {
+      if (!diff) {
+        caption = metadata?.exists === false
+          ? `New file: empty requested content; formatting may change it.\n${description}`
+          : `Requested content; previous file content and diff counts unavailable. Formatting may change it.\n${description}`;
+      }
+      await this.telegram.uploadFile(topicId, file.filename, file.buffer, caption.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ""));
+    } else {
+      await this.telegram.postMessage(topicId, `${description}\n${diff.trim() || writeContent !== undefined ? "Attachment exceeds the configured size limit or has no content." : "Diff unavailable."}`);
+    }
+    seen.add(part.callID);
   }
 
   subscribeOpenCodeEvent<T extends string>(id: string, type: T, subscriber: OpenCodeEventSubscriber<T>): () => void {

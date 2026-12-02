@@ -35,6 +35,8 @@ const EnvSchema = z.object({
     z.string().regex(/^[1-9]\d*$/).optional()
   ),
   TELEGRAM_MESSAGE_FORMAT_MODE: z.enum(["markdown", "raw"]).default("markdown"),
+  DIFF_SHARE_FILE: z.enum(["true", "false"]).default("true").transform(value => value === "true"),
+  DIFF_FILE_MAX_KB: z.coerce.number().int().positive().max(51_200).default(100),
   TRANSCRIPTION_API_KEY: optionalEnvString,
   TRANSCRIPTION_API_BASE_URL: z.preprocess(
     value => typeof value === "string" && value.trim() === "" ? undefined : value,

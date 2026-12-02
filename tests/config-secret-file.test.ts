@@ -8,6 +8,7 @@ const originalAdminSecretFile = process.env.ADMIN_SECRET_FILE;
 let tempRoot: string | undefined;
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   vi.resetModules();
   if (originalAdminPassword === undefined) delete process.env.ADMIN_PASSWORD;
   else process.env.ADMIN_PASSWORD = originalAdminPassword;
@@ -15,6 +16,20 @@ afterEach(async () => {
   else process.env.ADMIN_SECRET_FILE = originalAdminSecretFile;
   if (tempRoot) await fs.rm(tempRoot, { recursive: true, force: true });
   tempRoot = undefined;
+});
+
+it("defaults to sharing diff files and validates the summary-only setting", async () => {
+  vi.stubEnv("DIFF_SHARE_FILE", undefined);
+  vi.resetModules();
+  expect((await import("../src/config.js")).config.DIFF_SHARE_FILE).toBe(true);
+
+  vi.stubEnv("DIFF_SHARE_FILE", "false");
+  vi.resetModules();
+  expect((await import("../src/config.js")).config.DIFF_SHARE_FILE).toBe(false);
+
+  vi.stubEnv("DIFF_SHARE_FILE", "invalid");
+  vi.resetModules();
+  await expect(import("../src/config.js")).rejects.toThrow("Invalid environment");
 });
 
 it("loads the orchestrator password from ADMIN_SECRET_FILE", async () => {
