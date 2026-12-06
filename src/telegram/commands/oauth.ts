@@ -39,8 +39,13 @@ export function formatOAuthAuthorization(
   return lines.join("\n");
 }
 
-export function formatOAuthAuthorizationKeyboard(providerId: string): InlineKeyboard {
-  return [[inlineButton("Complete OAuth callback", `aoauth_callback:${providerId}`)]];
+export function formatOAuthAuthorizationKeyboard(
+  providerId: string,
+  method: OpenCodeOAuthAuthorization["method"]
+): InlineKeyboard {
+  return method === "auto"
+    ? [[inlineButton("Complete OAuth callback", `aoauth_callback:${providerId}`)]]
+    : [];
 }
 
 async function showProviderPage(
@@ -104,7 +109,12 @@ async function runOAuth(
     const result = await context.callbacks.authorizeProviderOAuth(instance.id, args[1]);
     const text = formatOAuthAuthorization(args[1], result);
     if (topicId) {
-      await context.sendWithKeyboard(topicId, text, formatOAuthAuthorizationKeyboard(args[1]));
+      const keyboard = formatOAuthAuthorizationKeyboard(args[1], result.method);
+      if (keyboard.length) {
+        await context.sendWithKeyboard(topicId, text, keyboard);
+      } else {
+        await context.send(topicId, text);
+      }
     } else {
       await context.send(topicId, text);
     }
@@ -190,7 +200,10 @@ export async function handleOAuthCallback(
       { err: error, topicId, instanceId: instance.id, providerId },
       "Inline provider OAuth callback failed"
     );
-    await context.send(topicId, "Could not complete provider OAuth. Check the orchestrator logs.");
+    await context.send(
+      topicId,
+      `Could not complete OAuth for '${providerId}'. Complete the provider authorization first, then try the callback again.`
+    );
   }
 }
 

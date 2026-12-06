@@ -604,9 +604,7 @@ describe("Telegram private topics", () => {
       "Completing provider authorization...",
       "Provider OAuth completed."
     ]);
-    expect(sent().find(payload => payload.text.includes("OAuth authorization for 'p'"))?.reply_markup.inline_keyboard).toEqual([
-      [{ text: "Complete OAuth callback", callback_data: "aoauth_callback:p" }]
-    ]);
+    expect(sent().find(payload => payload.text.includes("OAuth authorization for 'p'"))?.reply_markup).toBeUndefined();
   });
 
   it("completes provider OAuth from an inline callback button", async () => {
@@ -625,6 +623,27 @@ describe("Telegram private topics", () => {
       chat_id: "123",
       message_thread_id: 7,
       text: "Provider OAuth completed."
+    }));
+  });
+
+  it("reports when provider OAuth has not been completed before callback", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.authorizeProviderOAuth.mockResolvedValue({
+      url: "https://example.com",
+      method: "auto",
+      instructions: "Complete the authorization in your browser."
+    });
+    callbacks.completeProviderOAuth.mockRejectedValueOnce(
+      new Error("Provider 'p' did not accept the OAuth callback")
+    );
+
+    await gateway.handleUpdate(message(7, "/agent_oauth authorize p"));
+    await gateway.handleUpdate(menuCallback("aoauth_callback:p"));
+
+    expect(sent().at(-1)).toEqual(expect.objectContaining({
+      chat_id: "123",
+      message_thread_id: 7,
+      text: "Could not complete OAuth for 'p'. Complete the provider authorization first, then try the callback again."
     }));
   });
 
