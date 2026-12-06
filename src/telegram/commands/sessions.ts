@@ -40,6 +40,7 @@ async function loadSessions(
   kind: SessionLoadKind
 ): Promise<void> {
   try {
+    await context.send(topicId, "Loading sessions...");
     const response = search
       ? await context.callbacks.listSessions(instance.id, 100, undefined, search)
       : await context.callbacks.listSessions(instance.id, 100);

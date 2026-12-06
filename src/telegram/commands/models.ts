@@ -85,7 +85,11 @@ export async function models(
     return;
   }
   const cached = context.modelBrowser.getModels(topicId, instance.id);
-  const available = cached ?? await context.callbacks.listModels(instance.id);
+  let available = cached;
+  if (!available) {
+    await context.send(topicId, "Loading models...");
+    available = await context.callbacks.listModels(instance.id);
+  }
   context.modelBrowser.set(topicId, instance.id, available, searchQuery || undefined);
   await showPage(context, topicId, instance.id, available, 0, searchQuery || undefined);
 }
@@ -139,7 +143,11 @@ export async function handleModelsPageCallback(
   }
   await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Loading models..." });
   const cached = context.modelBrowser.getModels(topicId, instance.id);
-  const available = cached ?? await context.callbacks.listModels(instance.id);
+  let available = cached;
+  if (!available) {
+    await context.send(topicId, "Loading models...");
+    available = await context.callbacks.listModels(instance.id);
+  }
   const searchQuery = context.modelBrowser.getSearchQuery(topicId, instance.id);
   if (!cached) context.modelBrowser.set(topicId, instance.id, available, searchQuery);
   await showPage(context, topicId, instance.id, available, page, searchQuery);

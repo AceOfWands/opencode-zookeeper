@@ -111,6 +111,23 @@ afterEach(() => {
 });
 
 describe("Telegram private topics", () => {
+  it("shows an in-progress draft while an orchestrator response is pending", async () => {
+    const { gateway, onMessage, sent } = setup();
+    let finish: ((value: string) => void) | undefined;
+    onMessage.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+
+    const pending = gateway.handleUpdate(message(7, "wait for response"));
+    await new Promise(resolve => setTimeout(resolve, 1050));
+
+    expect(sent()).toContainEqual(expect.objectContaining({
+      draft_id: expect.any(Number),
+      text: "Orchestrator interaction in progress..."
+    }));
+
+    finish?.("completed");
+    await pending;
+  });
+
   it("reports provider authentication failures and allows the next prompt", async () => {
     const { gateway, onMessage, sent } = setup();
     onMessage.mockRejectedValueOnce(new OpenCodeInteractionError({
@@ -573,7 +590,11 @@ describe("Telegram private topics", () => {
     expect(callbacks.authorizeProviderOAuth).toHaveBeenCalledWith("agent-7", "p");
     expect(callbacks.completeProviderOAuth).toHaveBeenCalledWith("agent-7", "p", "code");
     expect(sent().map(payload => payload.text)).toEqual([
-      "Providers (page 1):\np - Provider (connected) (OAuth)", JSON.stringify({ url: "https://example.com" }, null, 2),
+      "Loading providers...",
+      "Providers (page 1):\np - Provider (connected) (OAuth)",
+      "Starting provider authorization...",
+      JSON.stringify({ url: "https://example.com" }, null, 2),
+      "Completing provider authorization...",
       "Provider OAuth completed."
     ]);
   });

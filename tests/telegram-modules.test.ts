@@ -9,6 +9,7 @@ import {
 import {
   deleteSessions, listSessions, searchSessions
 } from "../src/telegram/commands/sessions.js";
+import { oauth } from "../src/telegram/commands/oauth.js";
 import {
   currentModel, handleModelSetCallback, handleModelsPageCallback, models
 } from "../src/telegram/commands/models.js";
@@ -18,6 +19,7 @@ import { NewSessionWizard, SESSION_SWITCH_BLOCKED_MESSAGE } from "../src/telegra
 import { SessionGuard } from "../src/telegram/state/session-guard.js";
 import { ModelBrowser } from "../src/telegram/state/model-browser.js";
 import { SessionBrowser } from "../src/telegram/state/session-browser.js";
+import { ProviderBrowser } from "../src/telegram/state/provider-browser.js";
 import type { AgentInstance } from "../src/types.js";
 
 describe("Telegram reusable modules", () => {
@@ -186,6 +188,33 @@ describe("Telegram reusable modules", () => {
       await newSession(ctx, { topicId: "7", args: [], text: "/new_session" });
       expect(ctx.newSessionWizard.start).toHaveBeenCalledWith("agent-1", "7");
     });
+  });
+
+  it("shows provider loading feedback before fetching provider authentication data", async () => {
+    const send = vi.fn(async () => {});
+    const listProviderAuth = vi.fn(async () => ({
+      providers: [],
+      connected: [],
+      oauthProviders: []
+    }));
+    await oauth({
+      send,
+      sendWithKeyboard: vi.fn(async () => 1),
+      requireAgent: vi.fn(async () => ({
+        id: "agent-1", identityId: "identity", identityVersion: "1",
+        displayName: "Agent", status: "running", containerName: "container",
+        createdAt: "2026-01-01"
+      })),
+      providerBrowser: new ProviderBrowser(),
+      callbacks: {
+        listProviderAuth,
+        authorizeProviderOAuth: vi.fn(),
+        completeProviderOAuth: vi.fn()
+      }
+    }, { topicId: "7", args: ["providers"], text: "/agent_oauth providers" });
+
+    expect(send).toHaveBeenNthCalledWith(1, "7", "Loading providers...");
+    expect(listProviderAuth).toHaveBeenCalledWith("agent-1");
   });
 
   it("expires cached interactive lists after the configured TTL", async () => {

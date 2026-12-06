@@ -53,6 +53,7 @@ async function listProviders(
   topicId: string | undefined
 ): Promise<void> {
   if (!topicId) return;
+  await context.send(topicId, "Loading providers...");
   const result = await context.callbacks.listProviderAuth(instanceId);
   await showProviderPage(context, topicId, instanceId, result, 0);
 }
@@ -67,9 +68,11 @@ async function runOAuth(
   if (args[0] === "providers" && args.length === 1) {
     await listProviders(context, instance.id, topicId);
   } else if (args[0] === "authorize" && args[1] && args.length === 2) {
+    if (topicId) await context.send(topicId, "Starting provider authorization...");
     const result = await context.callbacks.authorizeProviderOAuth(instance.id, args[1]);
     await context.send(topicId, JSON.stringify(result, null, 2));
   } else if (args[0] === "callback" && args[1] && args.length <= 3) {
+    if (topicId) await context.send(topicId, "Completing provider authorization...");
     await context.callbacks.completeProviderOAuth(instance.id, args[1], args[2]);
     await context.send(topicId, "Provider OAuth completed.");
   } else {
@@ -97,6 +100,7 @@ export async function handleProviderPageCallback(
   await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Loading providers..." });
   let result = context.providerBrowser.get(topicId, instance.id);
   if (!result) {
+    await context.send(topicId, "Loading providers...");
     result = await context.callbacks.listProviderAuth(instance.id);
   }
   context.providerBrowser.set(topicId, instance.id, result);
