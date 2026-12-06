@@ -11,6 +11,7 @@ import type { SessionGuard } from "../state/session-guard.js";
 import type { ModelBrowser } from "../state/model-browser.js";
 import type { SessionBrowser } from "../state/session-browser.js";
 import type { ProviderBrowser } from "../state/provider-browser.js";
+import type { OAuthCodeRequestStore } from "../state/oauth-code-request.js";
 
 export interface InteractionCallbacks {
   getPendingByThread: (topicId: string, messageId: string) => PendingAgentQuestion | undefined;
@@ -71,6 +72,7 @@ export interface TelegramCommandContext {
   modelBrowser: ModelBrowser;
   sessionBrowser: SessionBrowser;
   providerBrowser: ProviderBrowser;
+  oauthCodeRequests: OAuthCodeRequestStore;
   getMenuCategories(): TelegramMenuCategory[];
   formatHelp(): string;
 }

@@ -604,7 +604,9 @@ describe("Telegram private topics", () => {
       "Completing provider authorization...",
       "Provider OAuth completed."
     ]);
-    expect(sent().find(payload => payload.text.includes("OAuth authorization for 'p'"))?.reply_markup).toBeUndefined();
+    expect(sent().find(payload => payload.text.includes("OAuth authorization for 'p'"))?.reply_markup.inline_keyboard).toEqual([
+      [{ text: "Enter OAuth code", callback_data: "aoauth_code:p" }]
+    ]);
   });
 
   it("completes provider OAuth from an inline callback button", async () => {
@@ -624,6 +626,28 @@ describe("Telegram private topics", () => {
       message_thread_id: 7,
       text: "Provider OAuth completed."
     }));
+  });
+
+  it("requests and submits an OAuth code from the next user message", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.authorizeProviderOAuth.mockResolvedValue({
+      url: "https://example.com",
+      method: "code",
+      instructions: "Sign in and copy the verification code."
+    });
+
+    await gateway.handleUpdate(message(7, "/agent_oauth authorize p"));
+    await gateway.handleUpdate(menuCallback("aoauth_code:p"));
+    expect(sent().at(-1).text).toBe("Reply here with the OAuth code for 'p'.");
+
+    await gateway.handleUpdate(message(7, "authorization-code"));
+
+    expect(callbacks.completeProviderOAuth).toHaveBeenCalledWith(
+      "agent-7",
+      "p",
+      "authorization-code"
+    );
+    expect(sent().at(-1).text).toBe("Provider OAuth completed.");
   });
 
   it("reports when provider OAuth has not been completed before callback", async () => {

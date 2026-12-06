@@ -12,7 +12,11 @@ type OAuthContext = Pick<TelegramCommandContext, "send" | "sendWithKeyboard" | "
   >;
 };
 
-type OAuthPageCallback = { id: string; data?: string };
+type OAuthPageCallback = {
+  id: string;
+  data?: string;
+  message?: { message_id: number };
+};
 
 export function formatOAuthAuthorization(
   providerId: string,
@@ -43,9 +47,12 @@ export function formatOAuthAuthorizationKeyboard(
   providerId: string,
   method: OpenCodeOAuthAuthorization["method"]
 ): InlineKeyboard {
-  return method === "auto"
-    ? [[inlineButton("Complete OAuth callback", `aoauth_callback:${providerId}`)]]
-    : [];
+  return [[inlineButton(
+    method === "code" ? "Enter OAuth code" : "Complete OAuth callback",
+    method === "code"
+      ? `aoauth_code:${providerId}`
+      : `aoauth_callback:${providerId}`
+  )]];
 }
 
 async function showProviderPage(
@@ -205,6 +212,43 @@ export async function handleOAuthCallback(
       `Could not complete OAuth for '${providerId}'. Complete the provider authorization first, then try the callback again.`
     );
   }
+}
+
+export async function handleOAuthCodeRequest(
+  context: Pick<TelegramCommandContext, "send" | "api" | "oauthCodeRequests" | "registry">,
+  callback: OAuthPageCallback,
+  topicId: string
+): Promise<void> {
+  const providerId = callback.data?.startsWith("aoauth_code:")
+    ? callback.data.slice("aoauth_code:".length)
+    : "";
+  if (!providerId) {
+    await context.api("answerCallbackQuery", {
+      callback_query_id: callback.id,
+      text: "Invalid OAuth code request.",
+      show_alert: true
+    });
+    return;
+  }
+  if (!context.registry.getByTopic(topicId)) {
+    await context.api("answerCallbackQuery", {
+      callback_query_id: callback.id,
+      text: "This agent topic is no longer available.",
+      show_alert: true
+    });
+    return;
+  }
+
+  context.oauthCodeRequests.begin(topicId, providerId);
+  await context.api("answerCallbackQuery", {
+    callback_query_id: callback.id,
+    text: "Enter the OAuth code..."
+  });
+  await context.send(
+    topicId,
+    `Reply here with the OAuth code for '${providerId}'.`,
+    callback.message?.message_id
+  );
 }
 
 export const oauthCommand: TelegramCommand = {

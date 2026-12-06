@@ -25,7 +25,7 @@ import {
   handleDeleteSessionCallback, handleDeleteSessionPageCallback,
   handleSessionPageCallback, handleSessionSelectCallback
 } from "./commands/sessions.js";
-import { handleOAuthCallback, handleProviderPageCallback } from "./commands/oauth.js";
+import { handleOAuthCallback, handleOAuthCodeRequest, handleProviderPageCallback } from "./commands/oauth.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./commands/context.js";
 import { createTelegramCallbackRouter } from "./callbacks/register.js";
 import type { CallbackRouter } from "./callbacks/router.js";
@@ -35,6 +35,7 @@ import { SessionGuard } from "./state/session-guard.js";
 import { ModelBrowser } from "./state/model-browser.js";
 import { SessionBrowser } from "./state/session-browser.js";
 import { ProviderBrowser } from "./state/provider-browser.js";
+import { OAuthCodeRequestStore } from "./state/oauth-code-request.js";
 import type { InlineKeyboard } from "./ui/keyboard.js";
 
 interface TelegramFile {
@@ -108,6 +109,7 @@ export class TelegramGateway {
   private readonly modelBrowser = new ModelBrowser();
   private readonly sessionBrowser = new SessionBrowser();
   private readonly providerBrowser = new ProviderBrowser();
+  private readonly oauthCodeRequests = new OAuthCodeRequestStore();
   private readonly callbackRouter: CallbackRouter<[TelegramCallbackQuery, string]>;
   private readonly commandContext: TelegramCommandContext;
   private readonly newSessionWizard: NewSessionWizard;
@@ -159,6 +161,7 @@ export class TelegramGateway {
       modelBrowser: this.modelBrowser,
       sessionBrowser: this.sessionBrowser,
       providerBrowser: this.providerBrowser,
+      oauthCodeRequests: this.oauthCodeRequests,
       getMenuCategories: getTelegramMenuCategories,
       formatHelp: formatTelegramHelp
     };
@@ -177,7 +180,8 @@ export class TelegramGateway {
       questionDone: (callback, topicId) => this.handleQuestionDoneCallback(callback, topicId),
       permission: (callback, topicId) => this.handlePermissionCallback(callback, topicId),
       providerPage: (callback, topicId) => handleProviderPageCallback(this.commandContext, callback, topicId),
-      oauthCallback: (callback, topicId) => handleOAuthCallback(this.commandContext, callback, topicId)
+      oauthCallback: (callback, topicId) => handleOAuthCallback(this.commandContext, callback, topicId),
+      oauthCodeRequest: (callback, topicId) => handleOAuthCodeRequest(this.commandContext, callback, topicId)
     });
   }
 
@@ -644,6 +648,37 @@ export class TelegramGateway {
       const audioFile = message.voice ?? message.audio ?? (message.document?.mime_type?.startsWith("audio/") ? message.document : undefined);
       const file = message.document ?? message.photo?.at(-1) ?? message.video ?? message.animation
         ?? message.video_note ?? message.sticker ?? message.voice ?? message.audio;
+      if (topicId) {
+        const pendingProvider = this.oauthCodeRequests.get(topicId);
+        if (pendingProvider && !file) {
+          const code = text.trim();
+          if (!code) {
+            await this.send(topicId, `Reply with the OAuth code for '${pendingProvider}'.`);
+            return;
+          }
+          const instance = this.registry.getByTopic(topicId);
+          if (!instance) {
+            this.oauthCodeRequests.consume(topicId);
+            await this.send(topicId, "This agent topic is no longer available.");
+            return;
+          }
+          try {
+            await this.callbacks.completeProviderOAuth(instance.id, pendingProvider, code);
+            this.oauthCodeRequests.consume(topicId);
+            await this.send(topicId, "Provider OAuth completed.");
+          } catch (error) {
+            logger.error(
+              { err: error, topicId, instanceId: instance.id, providerId: pendingProvider },
+              "OAuth code callback failed"
+            );
+            await this.send(
+              topicId,
+              `Could not complete OAuth for '${pendingProvider}'. Check the code and reply with it again.`
+            );
+          }
+          return;
+        }
+      }
       if (!file && text.startsWith("/")) {
         await this.handleCommand(topicId, text);
         return;
