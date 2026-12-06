@@ -1,7 +1,9 @@
 import { OAuthUnsupportedError } from "../../agents/interactions.js";
+import { logger } from "../../logger.js";
 import type { OpenCodeOAuthAuthorization } from "../../opencode/client.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./context.js";
 import type { TelegramCommand } from "./registry.js";
+import { inlineButton, type InlineKeyboard } from "../ui/keyboard.js";
 
 type OAuthContext = Pick<TelegramCommandContext, "send" | "sendWithKeyboard" | "requireAgent" | "providerBrowser"> & {
   callbacks: Pick<
@@ -35,6 +37,10 @@ export function formatOAuthAuthorization(
   }
 
   return lines.join("\n");
+}
+
+export function formatOAuthAuthorizationKeyboard(providerId: string): InlineKeyboard {
+  return [[inlineButton("Complete OAuth callback", `aoauth_callback:${providerId}`)]];
 }
 
 async function showProviderPage(
@@ -96,7 +102,12 @@ async function runOAuth(
   } else if (args[0] === "authorize" && args[1] && args.length === 2) {
     if (topicId) await context.send(topicId, "Starting provider authorization...");
     const result = await context.callbacks.authorizeProviderOAuth(instance.id, args[1]);
-    await context.send(topicId, formatOAuthAuthorization(args[1], result));
+    const text = formatOAuthAuthorization(args[1], result);
+    if (topicId) {
+      await context.sendWithKeyboard(topicId, text, formatOAuthAuthorizationKeyboard(args[1]));
+    } else {
+      await context.send(topicId, text);
+    }
   } else if (args[0] === "callback" && args[1] && args.length <= 3) {
     if (topicId) await context.send(topicId, "Completing provider authorization...");
     await context.callbacks.completeProviderOAuth(instance.id, args[1], args[2]);
@@ -135,6 +146,51 @@ export async function handleProviderPageCallback(
     await context.sendWithKeyboard(topicId, rendered.text, rendered.keyboard);
   } else {
     await context.send(topicId, rendered.text);
+  }
+}
+
+export async function handleOAuthCallback(
+  context: Pick<TelegramCommandContext, "send" | "api" | "registry"> & {
+    callbacks: Pick<InteractionCallbacks, "completeProviderOAuth">;
+  },
+  callback: OAuthPageCallback,
+  topicId: string
+): Promise<void> {
+  const providerId = callback.data?.startsWith("aoauth_callback:")
+    ? callback.data.slice("aoauth_callback:".length)
+    : "";
+  if (!providerId) {
+    await context.api("answerCallbackQuery", {
+      callback_query_id: callback.id,
+      text: "Invalid OAuth callback.",
+      show_alert: true
+    });
+    return;
+  }
+
+  const instance = context.registry.getByTopic(topicId);
+  if (!instance) {
+    await context.api("answerCallbackQuery", {
+      callback_query_id: callback.id,
+      text: "This agent topic is no longer available.",
+      show_alert: true
+    });
+    return;
+  }
+
+  await context.api("answerCallbackQuery", {
+    callback_query_id: callback.id,
+    text: "Completing provider authorization..."
+  });
+  try {
+    await context.callbacks.completeProviderOAuth(instance.id, providerId);
+    await context.send(topicId, "Provider OAuth completed.");
+  } catch (error) {
+    logger.error(
+      { err: error, topicId, instanceId: instance.id, providerId },
+      "Inline provider OAuth callback failed"
+    );
+    await context.send(topicId, "Could not complete provider OAuth. Check the orchestrator logs.");
   }
 }
 

@@ -25,7 +25,7 @@ import {
   handleDeleteSessionCallback, handleDeleteSessionPageCallback,
   handleSessionPageCallback, handleSessionSelectCallback
 } from "./commands/sessions.js";
-import { handleProviderPageCallback } from "./commands/oauth.js";
+import { handleOAuthCallback, handleProviderPageCallback } from "./commands/oauth.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./commands/context.js";
 import { createTelegramCallbackRouter } from "./callbacks/register.js";
 import type { CallbackRouter } from "./callbacks/router.js";
@@ -176,7 +176,8 @@ export class TelegramGateway {
       questionCustom: (callback, topicId) => this.handleQuestionCustomCallback(callback, topicId),
       questionDone: (callback, topicId) => this.handleQuestionDoneCallback(callback, topicId),
       permission: (callback, topicId) => this.handlePermissionCallback(callback, topicId),
-      providerPage: (callback, topicId) => handleProviderPageCallback(this.commandContext, callback, topicId)
+      providerPage: (callback, topicId) => handleProviderPageCallback(this.commandContext, callback, topicId),
+      oauthCallback: (callback, topicId) => handleOAuthCallback(this.commandContext, callback, topicId)
     });
   }
 
