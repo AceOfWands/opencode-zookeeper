@@ -550,9 +550,6 @@ export class TelegramGateway {
         : " or reply with **allow once** or **deny**.")
     ];
     const text = lines.join("\n");
-    if (text.length > MAX_MESSAGE_LENGTH) {
-      return this.postInteractionMessage(topicId, text);
-    }
     const widgetId = this.nextInlineWidgetId++;
     this.permissionWidgets.set(widgetId, request);
     const choices: Array<{ text: string; callback_data: string }> = [
@@ -561,6 +558,17 @@ export class TelegramGateway {
     ];
     if (request.always.length > 0) {
       choices.push({ text: "Always allow", callback_data: `ap:${widgetId}:always` });
+    }
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      await this.send(topicId, text);
+      const messageId = await this.sendWithKeyboard(
+        topicId,
+        "Choose an action below" + (request.always.length
+          ? " or reply with **allow once**, **deny**, or **always allow**."
+          : " or reply with **allow once** or **deny**."),
+        [choices]
+      );
+      return String(messageId);
     }
     const messageId = await this.sendWithKeyboard(
       topicId,

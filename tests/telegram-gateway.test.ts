@@ -283,6 +283,64 @@ describe("Telegram private topics", () => {
     });
   });
 
+  it("attaches permission buttons to the final message for long requests", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.getPendingPermissionByThread.mockImplementation((_topicId: string, messageId: string) => ({
+      agentId: "agent-7",
+      permissionId: "permission-long",
+      sessionId: "session",
+      channelId: "7",
+      threadTs: messageId,
+      permission: "bash",
+      patterns: ["x".repeat(5000)],
+      always: ["bash"],
+      metadata: { command: "x".repeat(5000) },
+      status: "pending"
+    }));
+
+    const messageId = await gateway.postPermission("7", "Agent", {
+      id: "permission-long",
+      sessionID: "session",
+      permission: "bash",
+      patterns: ["x".repeat(5000)],
+      always: ["bash"],
+      metadata: { command: "x".repeat(5000) }
+    });
+    expect(Number(messageId)).toBeGreaterThan(100);
+
+    const messages = sent();
+    const finalMessage = messages.at(-1);
+    expect(finalMessage).toEqual(expect.objectContaining({
+      text: expect.stringContaining("Choose an action below"),
+      reply_markup: {
+        inline_keyboard: [[
+          expect.objectContaining({ text: "Allow once", callback_data: expect.stringContaining(":once") }),
+          expect.objectContaining({ text: "Deny", callback_data: expect.stringContaining(":reject") }),
+          expect.objectContaining({ text: "Always allow", callback_data: expect.stringContaining(":always") })
+        ]]
+      }
+    }));
+
+    await gateway.handleUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "p-long",
+        from: { id: 123, is_bot: false },
+        message: {
+          message_id: Number(messageId),
+          message_thread_id: 7,
+          chat: { id: 123, type: "private" }
+        },
+        data: `ap:1:once`
+      }
+    } as never);
+    expect(callbacks.submitPermissionReply).toHaveBeenCalledWith(
+      expect.objectContaining({ permissionId: "permission-long" }),
+      "123",
+      "once"
+    );
+  });
+
   it("shows slash commands and an inline main menu", async () => {
     const { gateway, fetchMock } = setup();
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
