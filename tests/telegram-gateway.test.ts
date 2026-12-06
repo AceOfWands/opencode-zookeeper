@@ -583,7 +583,11 @@ describe("Telegram private topics", () => {
     callbacks.listProviderAuth.mockResolvedValue({
       providers: [{ id: "p", name: "Provider" }], connected: ["p"], oauthProviders: ["p"]
     });
-    callbacks.authorizeProviderOAuth.mockResolvedValue({ url: "https://example.com" });
+    callbacks.authorizeProviderOAuth.mockResolvedValue({
+      url: "https://example.com",
+      method: "code",
+      instructions: "Sign in and copy the verification code."
+    });
     await gateway.handleUpdate(message(7, "/agent_oauth"));
     await gateway.handleUpdate(message(7, "/agent_oauth providers"));
     await gateway.handleUpdate(message(7, "/agent_oauth authorize p"));
@@ -596,7 +600,7 @@ describe("Telegram private topics", () => {
       "Loading providers...",
       "Providers (page 1):\np - Provider (connected) (OAuth)",
       "Starting provider authorization...",
-      JSON.stringify({ url: "https://example.com" }, null, 2),
+      "<b>OAuth authorization for 'p'</b>\n\n<a href=\"https://example.com\">Open authorization page</a>\n\nSign in and copy the verification code.\n\nAfter authorizing, send the returned code with:\n<code>/agent_oauth callback p &lt;code&gt;</code>",
       "Completing provider authorization...",
       "Provider OAuth completed."
     ]);

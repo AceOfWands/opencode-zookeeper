@@ -1,4 +1,5 @@
 import { OAuthUnsupportedError } from "../../agents/interactions.js";
+import type { OpenCodeOAuthAuthorization } from "../../opencode/client.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./context.js";
 import type { TelegramCommand } from "./registry.js";
 
@@ -10,6 +11,31 @@ type OAuthContext = Pick<TelegramCommandContext, "send" | "sendWithKeyboard" | "
 };
 
 type OAuthPageCallback = { id: string; data?: string };
+
+export function formatOAuthAuthorization(
+  providerId: string,
+  authorization: OpenCodeOAuthAuthorization
+): string {
+  const lines = [
+    `**OAuth authorization for '${providerId}'**`,
+    "",
+    `[Open authorization page](${authorization.url})`
+  ];
+
+  const instructions = authorization.instructions?.trim();
+  if (instructions) {
+    lines.push("", instructions);
+  }
+
+  if (authorization.method === "code") {
+    lines.push(
+      "",
+      `After authorizing, send the returned code with:\n\`/agent_oauth callback ${providerId} <code>\``
+    );
+  }
+
+  return lines.join("\n");
+}
 
 async function showProviderPage(
   context: OAuthContext,
@@ -70,7 +96,7 @@ async function runOAuth(
   } else if (args[0] === "authorize" && args[1] && args.length === 2) {
     if (topicId) await context.send(topicId, "Starting provider authorization...");
     const result = await context.callbacks.authorizeProviderOAuth(instance.id, args[1]);
-    await context.send(topicId, JSON.stringify(result, null, 2));
+    await context.send(topicId, formatOAuthAuthorization(args[1], result));
   } else if (args[0] === "callback" && args[1] && args.length <= 3) {
     if (topicId) await context.send(topicId, "Completing provider authorization...");
     await context.callbacks.completeProviderOAuth(instance.id, args[1], args[2]);
