@@ -84,7 +84,6 @@ interface TelegramCallbackQuery {
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const MAX_MESSAGE_LENGTH = TELEGRAM_MESSAGE_MAX_LENGTH;
-const ORCHESTRATOR_LOADING_MESSAGE = "Orchestrator interaction in progress...";
 
 function isTelegramMarkupParseError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -772,7 +771,7 @@ export class TelegramGateway {
         }
         const draftId = this.nextDraftId++;
         this.draftTargets.set(draftId, { topicId, instanceId: instance.id });
-        await this.sendDraft(topicId, draftId, ORCHESTRATOR_LOADING_MESSAGE);
+        await this.sendDraft(topicId, draftId, "");
         let draftTimer: ReturnType<typeof setTimeout> | undefined;
         let lastDraftText = "";
         let latestDraft: { text: string; htmlText?: string } = { text: "" };

@@ -121,7 +121,7 @@ describe("Telegram private topics", () => {
 
     expect(sent()).toContainEqual(expect.objectContaining({
       draft_id: expect.any(Number),
-      text: "Orchestrator interaction in progress..."
+      text: ""
     }));
 
     finish?.("completed");
