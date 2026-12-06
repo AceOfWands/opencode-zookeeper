@@ -36,7 +36,7 @@ export async function oauth(
   if (!instance) return;
 
   try {
-    if (args.length === 0 && /^\s*\/agent_authorize(?:\s|$)/i.test(input.text)) {
+    if (args.length === 0) {
       await listProviders(context, instance.id, topicId);
       return;
     }
@@ -76,7 +76,7 @@ async function runOAuth(
     await context.callbacks.completeProviderOAuth(instance.id, args[1], args[2]);
     await context.send(topicId, "Provider OAuth completed.");
   } else {
-    await context.send(topicId, "Usage: /agent_oauth providers | authorize <provider-id> | callback <provider-id> [code]");
+    await context.send(topicId, "Usage: /agent_oauth [providers] | authorize <provider-id> | callback <provider-id> [code]");
   }
 }
 

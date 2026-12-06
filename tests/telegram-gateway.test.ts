@@ -381,7 +381,7 @@ describe("Telegram private topics", () => {
     ["/list_sessions extra", "Usage: /list_sessions"],
     ["/search_session", "Usage: /search_session QUERY"],
     ["/models set invalid", "Usage: /models set <provider>/<model-id>"],
-    ["/agent_oauth", "Usage: /agent_oauth providers | authorize <provider-id> | callback <provider-id> [code]"],
+    ["/agent_oauth unknown", "Usage: /agent_oauth [providers] | authorize <provider-id> | callback <provider-id> [code]"],
     ["/agent_create INVALID Name", "Usage: /agent_create <identity-id> <agent name> (name: 1-60 characters)."]
   ])("reports usage for %s", async (command, expected) => {
     const { gateway, sent } = setup();
@@ -584,12 +584,15 @@ describe("Telegram private topics", () => {
       providers: [{ id: "p", name: "Provider" }], connected: ["p"], oauthProviders: ["p"]
     });
     callbacks.authorizeProviderOAuth.mockResolvedValue({ url: "https://example.com" });
+    await gateway.handleUpdate(message(7, "/agent_oauth"));
     await gateway.handleUpdate(message(7, "/agent_oauth providers"));
     await gateway.handleUpdate(message(7, "/agent_oauth authorize p"));
     await gateway.handleUpdate(message(7, "/agent_oauth callback p code"));
     expect(callbacks.authorizeProviderOAuth).toHaveBeenCalledWith("agent-7", "p");
     expect(callbacks.completeProviderOAuth).toHaveBeenCalledWith("agent-7", "p", "code");
     expect(sent().map(payload => payload.text)).toEqual([
+      "Loading providers...",
+      "Providers (page 1):\np - Provider (connected) (OAuth)",
       "Loading providers...",
       "Providers (page 1):\np - Provider (connected) (OAuth)",
       "Starting provider authorization...",

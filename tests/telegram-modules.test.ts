@@ -211,7 +211,7 @@ describe("Telegram reusable modules", () => {
         authorizeProviderOAuth: vi.fn(),
         completeProviderOAuth: vi.fn()
       }
-    }, { topicId: "7", args: ["providers"], text: "/agent_oauth providers" });
+    }, { topicId: "7", args: [], text: "/agent_oauth" });
 
     expect(send).toHaveBeenNthCalledWith(1, "7", "Loading providers...");
     expect(listProviderAuth).toHaveBeenCalledWith("agent-1");
