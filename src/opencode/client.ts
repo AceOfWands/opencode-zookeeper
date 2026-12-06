@@ -17,7 +17,7 @@ export interface OpenCodeSessionsResponse {
   cursor?: { next?: string; previous?: string };
 }
 export interface OpenCodeMessage {
-  info?: { id?: string; role?: string; model?: OpenCodePromptModel };
+  info?: { id?: string; role?: string; model?: OpenCodePromptModel; error?: unknown };
   parts?: Array<{ type?: string; text?: string }>;
 }
 export interface OpenCodeModel { id?: string; name?: string }
@@ -68,6 +68,22 @@ export type OpenCodeApiVersion = "v1" | "v2";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export class OpenCodeInteractionError extends Error {
+  constructor(error: unknown) {
+    const authError = isRecord(error) && error.name === "ProviderAuthError";
+    const accessError = isRecord(error) && error.name === "APIError" && isRecord(error.data)
+      && (error.data.statusCode === 401 || error.data.statusCode === 403);
+    const providerId = authError && isRecord(error.data) && typeof error.data.providerID === "string"
+      && /^[a-zA-Z0-9._-]+$/.test(error.data.providerID) ? error.data.providerID : undefined;
+    super(authError
+      ? `OpenCode could not authenticate the${providerId ? ` '${providerId}'` : ""} provider. Authorize it with /agent_oauth${providerId ? ` authorize ${providerId}` : " providers"} or select another model with /models.`
+      : accessError
+        ? "The model provider rejected the request. Check its credentials and model access with /agent_oauth providers, or select another model with /models."
+      : "OpenCode reported an error while processing the request. Check the provider configuration and OpenCode logs.");
+    this.name = "OpenCodeInteractionError";
+  }
 }
 
 function isOpenCodeSession(value: unknown): value is OpenCodeSession {

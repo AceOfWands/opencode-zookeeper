@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { config } from "../src/config.js";
 import { TelegramGateway } from "../src/telegram/gateway.js";
 import { OAuthUnsupportedError } from "../src/agents/interactions.js";
+import { OpenCodeInteractionError } from "../src/opencode/client.js";
 
 const offsets = vi.hoisted(() => new Map<string, number>());
 vi.mock("../src/db.js", () => ({
@@ -110,6 +111,18 @@ afterEach(() => {
 });
 
 describe("Telegram private topics", () => {
+  it("reports provider authentication failures and allows the next prompt", async () => {
+    const { gateway, onMessage, sent } = setup();
+    onMessage.mockRejectedValueOnce(new OpenCodeInteractionError({
+      name: "ProviderAuthError", data: { providerID: "github-copilot", message: "private details" }
+    }));
+    await gateway.handleUpdate(message(7, "first"));
+    expect(sent().at(-1).text).toContain("/agent_oauth authorize github-copilot");
+    expect(sent().at(-1).text).not.toContain("private details");
+    await gateway.handleUpdate(message(7, "second"));
+    expect(sent().at(-1).text).toBe("response: second");
+  });
+
   it("throttles draft updates and ignores Telegram Too Many Requests retries", async () => {
     const { gateway, fetchMock } = setup();
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({

@@ -52,6 +52,8 @@ The configured Telegram owner can open the bot's command menu from the chat and 
 
 Use `/status` in an agent topic to see its persisted runtime status and whether an orchestrator interaction is in progress. This read-only command does not start a stopped or idle agent. The interaction indicator covers orchestrator-managed operations, not activity initiated directly through OpenCode.
 
+If OpenCode reports a provider authentication error, the interaction ends and Telegram explains how to authorize the provider or select another model. A provider listed by OpenCode may still require valid credentials.
+
 Use `/compact` in an agent topic to request compaction of its currently selected OpenCode session. On legacy OpenCode servers, a model must have been selected or used in the session. Newer servers queue compaction, so the confirmation means the request was accepted, not necessarily completed.
 
 Existing Slack instances are retained without a Telegram topic or Slack messaging; their workspaces and OpenCode sessions are not migrated. At startup, the database migration permanently removes the `agent_instances.slack_channel_id` column and its index; back up the database first if those IDs are needed. Existing question and permission records are preserved and may still contain old channel identifiers. Create new instances to use Telegram. If Telegram is not configured, agent creation remains available through the management API but creates no messaging topic.

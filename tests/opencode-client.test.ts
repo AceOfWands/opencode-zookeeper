@@ -1,5 +1,14 @@
 import { expect, it, vi } from "vitest";
-import { OpenCodeClient } from "../src/opencode/client.js";
+import { OpenCodeClient, OpenCodeInteractionError } from "../src/opencode/client.js";
+
+it.each([401, 403])("reports provider API access errors without exposing response details (%s)", statusCode => {
+  const error = new OpenCodeInteractionError({
+    name: "APIError", data: { statusCode, message: "private details", responseBody: "secret" }
+  });
+  expect(error.message).toContain("Check its credentials and model access");
+  expect(error.message).not.toContain("private details");
+  expect(error.message).not.toContain("secret");
+});
 
 it.each(["v1", "v2"] as const)("requests session compaction using the %s API", async version => {
   const fetchMock = vi.fn(async () => new Response(version === "v1" ? "true" : '{"data":{}}'));

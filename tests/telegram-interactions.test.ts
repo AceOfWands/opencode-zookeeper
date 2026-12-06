@@ -14,6 +14,7 @@ afterEach(async () => {
   stopWatcher?.();
   await new Promise(resolve => setImmediate(resolve));
   closeDatabase?.();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.resetModules();
   if (originalDatabasePath === undefined) delete process.env.DATABASE_PATH;
@@ -111,6 +112,140 @@ it("persists and resolves Telegram question and permission replies against the a
   expect(fetchMock).toHaveBeenCalledWith(
     "http://opencode/session/session/permissions/permission", expect.objectContaining({ body: JSON.stringify({ response: "always" }) })
   );
+});
+
+it.each(["session.error", "message.updated"])(
+  "ends a draft on an OpenCode provider authentication error from %s",
+  async type => {
+    root = await mkdtemp(path.join(os.tmpdir(), "opencode-auth-error-"));
+    process.env.DATABASE_PATH = path.join(root, "db.sqlite");
+    vi.resetModules();
+    const [{ config }, { closeDatabase: close }, { AgentRegistry }, { AgentInteractionService },
+      { AgentActivityCoordinator }, { OpenCodeClient }] = await Promise.all([
+      import("../src/config.js"), import("../src/db.js"), import("../src/agents/registry.js"),
+      import("../src/agents/interactions.js"), import("../src/agents/activity.js"), import("../src/opencode/client.js")
+    ]);
+    closeDatabase = close;
+    config.instanceRoot = root;
+    const registry = new AgentRegistry();
+    registry.registerIdentity({ id: "identity", version: "1", name: "Identity", root, fingerprint: "test" });
+    registry.create({
+      id: "agent", identityId: "identity", identityVersion: "1", displayName: "Agent",
+      containerName: "container", workspacePath: root, statePath: root, topicId: "77"
+    });
+    registry.update("agent", { status: "running", containerId: "container", opencodeUrl: "http://opencode" });
+    await mkdir(path.join(root, "agent"), { recursive: true });
+    await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+      identityFingerprint: "test", sessionId: "session"
+    }));
+    const activity = new AgentActivityCoordinator();
+    const service = new AgentInteractionService(registry, {} as never, activity, vi.fn());
+    const authError = { name: "ProviderAuthError", data: { providerID: "github-copilot", message: "private details" } };
+    const event = (sessionID: string) => type === "session.error"
+      ? { type, properties: { sessionID, error: authError } }
+      : { type, properties: { info: { sessionID, role: "assistant", id: "assistant", error: authError } } };
+    let publish!: () => void;
+    const gate = new Promise<void>(resolve => { publish = resolve; });
+    let publishMatching!: () => void;
+    const matchingGate = new Promise<void>(resolve => { publishMatching = resolve; });
+    let releasePrompt!: () => void;
+    const prompt = vi.spyOn(OpenCodeClient.prototype, "promptAsync").mockImplementation(() =>
+      new Promise<void>(resolve => { releasePrompt = resolve; }));
+    const client = {
+      async *events(signal: AbortSignal) {
+        await gate;
+        yield event("other-session");
+        await matchingGate;
+        yield event("session");
+        if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      }
+    };
+    const observed = vi.fn();
+    service.subscribeOpenCodeEvent("agent", type, observed);
+    service.startOpenCodeEventWatcher("agent", client as never, "session");
+    stopWatcher = () => service.stopOpenCodeEventWatcher("agent");
+    const result = service.sendMessage("agent", "Hello", { onText: vi.fn() });
+    const rejected = expect(result).rejects.toThrow(
+      "OpenCode could not authenticate the 'github-copilot' provider. Authorize it with /agent_oauth authorize github-copilot"
+    );
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    expect(activity.isProcessing("agent")).toBe(true);
+    publish();
+    await vi.waitFor(() => expect(observed).toHaveBeenCalledOnce());
+    expect(activity.isProcessing("agent")).toBe(true);
+    publishMatching();
+    await rejected;
+    expect(activity.isProcessing("agent")).toBe(false);
+    releasePrompt();
+  }
+);
+
+it("reports an OpenCode error returned by a synchronous prompt", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "opencode-sync-error-"));
+  process.env.DATABASE_PATH = path.join(root, "db.sqlite");
+  vi.resetModules();
+  const [{ config }, { closeDatabase: close }, { AgentRegistry }, { AgentInteractionService },
+    { AgentActivityCoordinator }, { OpenCodeClient }] = await Promise.all([
+    import("../src/config.js"), import("../src/db.js"), import("../src/agents/registry.js"),
+    import("../src/agents/interactions.js"), import("../src/agents/activity.js"), import("../src/opencode/client.js")
+  ]);
+  closeDatabase = close;
+  config.instanceRoot = root;
+  const registry = new AgentRegistry();
+  registry.registerIdentity({ id: "identity", version: "1", name: "Identity", root, fingerprint: "test" });
+  registry.create({
+    id: "agent", identityId: "identity", identityVersion: "1", displayName: "Agent",
+    containerName: "container", workspacePath: root, statePath: root
+  });
+  registry.update("agent", { status: "running", containerId: "container", opencodeUrl: "http://opencode" });
+  await mkdir(path.join(root, "agent"), { recursive: true });
+  await writeFile(path.join(root, "agent", "instance-state.json"), JSON.stringify({
+    identityFingerprint: "test", sessionId: "session"
+  }));
+  vi.spyOn(OpenCodeClient.prototype, "prompt").mockResolvedValue({
+    info: { role: "assistant", error: { name: "ProviderAuthError", data: { providerID: "github-copilot" } } }
+  });
+  const activity = new AgentActivityCoordinator();
+  const service = new AgentInteractionService(registry, {} as never, activity, vi.fn());
+  await expect(service.sendMessage("agent", "Hello")).rejects.toThrow("/agent_oauth authorize github-copilot");
+  expect(activity.isProcessing("agent")).toBe(false);
+});
+
+it("reports an assistant error found when the session becomes idle", async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "opencode-idle-error-"));
+  process.env.DATABASE_PATH = path.join(root, "db.sqlite");
+  vi.resetModules();
+  const [{ closeDatabase: close }, { AgentInteractionService }, { AgentActivityCoordinator }] = await Promise.all([
+    import("../src/db.js"), import("../src/agents/interactions.js"), import("../src/agents/activity.js")
+  ]);
+  closeDatabase = close;
+  const service = new AgentInteractionService(
+    { get: () => undefined } as never, {} as never, new AgentActivityCoordinator(), vi.fn()
+  );
+  const draft = {
+    sessionId: "session", onText: vi.fn(), resolve: vi.fn(), reject: vi.fn(), text: "",
+    textParts: new Map(), reasoningParts: new Map(), activeReasoningPartId: undefined,
+    partTypes: new Map(), pendingDeltas: new Map(), assistantMessageIds: new Set<string>()
+  };
+  (service as unknown as { draftListeners: Map<string, typeof draft> }).draftListeners.set("agent", draft);
+  const client = {
+    messages: vi.fn().mockResolvedValue([
+      { info: { role: "assistant", id: "old" }, parts: [{ type: "text", text: "Old response" }] },
+      { info: { role: "assistant", id: "current", error: { name: "APIError" } } }
+    ]),
+    async *events(signal: AbortSignal) {
+      yield { type: "message.updated", properties: { info: { sessionID: "session", role: "assistant", id: "current" } } };
+      yield { type: "session.idle", properties: { sessionID: "session" } };
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    }
+  };
+  service.startOpenCodeEventWatcher("agent", client as never, "session");
+  stopWatcher = () => service.stopOpenCodeEventWatcher("agent");
+  await vi.waitFor(() => expect(draft.reject).toHaveBeenCalledOnce());
+  expect(draft.reject).toHaveBeenCalledWith(expect.objectContaining({
+    message: expect.stringContaining("OpenCode reported an error")
+  }));
+  expect(draft.resolve).not.toHaveBeenCalled();
 });
 
 it("dispatches events to the correct agent across watcher restarts and reconnects", async () => {

@@ -7,6 +7,7 @@ import type { IdentityCatalog } from "../identity/catalog.js";
 import type {
   OpenCodePermissionReply, OpenCodePermissionRequest, OpenCodeQuestionRequest
 } from "../opencode/client.js";
+import { OpenCodeInteractionError } from "../opencode/client.js";
 import { AudioTranscriber } from "./audio-transcriber.js";
 import {
   escapeHtml,
@@ -782,6 +783,7 @@ export class TelegramGateway {
       logger.error({ err: error, topicId, updateId: update.update_id }, "Telegram message handling failed");
       const explanation = error instanceof Error && error.message === "Telegram file exceeds the 20 MB download limit"
         ? "Telegram files cannot exceed 20 MB."
+        : error instanceof OpenCodeInteractionError ? error.message
         : "I could not process that message. Please check the format and orchestrator logs.";
       await this.send(topicId, explanation);
     }

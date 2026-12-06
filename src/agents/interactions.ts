@@ -15,6 +15,7 @@ import {
   isOpenCodePermissionRequest,
   isOpenCodeQuestionRequest,
   OpenCodeClient,
+  OpenCodeInteractionError,
   type OpenCodeEvent,
   type OpenCodePermissionReply,
   type OpenCodeOAuthAuthorization,
@@ -82,7 +83,7 @@ export class AgentInteractionService {
       this.registerOpenCodeEventSubscriber(id, "question.asked", event => this.handleQuestionEvent(id, sessionId, event.properties), true),
       this.registerOpenCodeEventSubscriber(id, "permission.asked", event => this.handlePermissionEvent(id, sessionId, event.properties), true),
       this.registerOpenCodeEventSubscriber(id, "message.part.updated", event => this.handleToolEvent(id, sessionId, event), false),
-      ...(["message.part.updated", "message.part.delta", "message.updated", "session.idle"] as const)
+      ...(["message.part.updated", "message.part.delta", "message.updated", "session.idle", "session.error"] as const)
         .map(type => this.registerOpenCodeEventSubscriber(id, type, event => this.handleDraftEvent(id, sessionId, client, event), true))
     ];
     const watcher = { controller, unsubscribe: () => unsubscribe.forEach(unsubscribe => unsubscribe()) };
@@ -245,6 +246,13 @@ export class AgentInteractionService {
         : undefined);
     if (typeof eventSessionId === "string" && eventSessionId !== sessionId) return;
 
+    if (event.type === "session.error") {
+      if (event.properties.sessionID !== sessionId) return;
+      this.draftListeners.delete(id);
+      listener.reject(new OpenCodeInteractionError(event.properties.error));
+      return;
+    }
+
     if (event.type === "message.part.updated" || event.type === "message.part.delta") {
       if (event.type === "message.part.updated") {
         const part = event.properties.part;
@@ -322,7 +330,13 @@ export class AgentInteractionService {
       if (typeof message === "object" && message !== null) {
         const record = message as Record<string, unknown>;
         if (record.role === "assistant" && typeof record.id === "string") {
+          if (typeof record.sessionID === "string" && record.sessionID !== sessionId) return;
           listener.assistantMessageIds.add(record.id);
+          if (record.sessionID === sessionId && record.error !== undefined) {
+            this.draftListeners.delete(id);
+            listener.reject(new OpenCodeInteractionError(record.error));
+            return;
+          }
         }
       }
     }
@@ -331,6 +345,13 @@ export class AgentInteractionService {
       let finalText = listener.text;
       try {
         const messages = await client.messages(sessionId, 20);
+        const latestAssistant = [...messages].reverse().find(message =>
+          message.info?.role === "assistant" && message.info.id && listener.assistantMessageIds.has(message.info.id));
+        if (latestAssistant?.info?.error !== undefined) {
+          this.draftListeners.delete(id);
+          listener.reject(new OpenCodeInteractionError(latestAssistant.info.error));
+          return;
+        }
         const assistantText = [...messages].reverse()
           .find(message => message.info?.role === "assistant" && OpenCodeClient.extractText(message));
         if (assistantText) finalText = OpenCodeClient.extractText(assistantText);
@@ -709,8 +730,7 @@ export class AgentInteractionService {
           });
         });
         try {
-          await client.promptAsync(sessionId, text, legacyModel);
-          const response = await completion;
+          const [, response] = await Promise.all([client.promptAsync(sessionId, text, legacyModel), completion]);
           await saveInteractionTime();
           return response || "I completed the request but returned no text.";
         } catch (error) {
@@ -719,6 +739,7 @@ export class AgentInteractionService {
         }
       }
       const message = await client.prompt(sessionId, text, legacyModel);
+      if (message.info?.error !== undefined) throw new OpenCodeInteractionError(message.info.error);
       await saveInteractionTime();
       return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
     } finally {
