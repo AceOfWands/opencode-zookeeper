@@ -573,9 +573,33 @@ describe("Telegram private topics", () => {
     expect(callbacks.authorizeProviderOAuth).toHaveBeenCalledWith("agent-7", "p");
     expect(callbacks.completeProviderOAuth).toHaveBeenCalledWith("agent-7", "p", "code");
     expect(sent().map(payload => payload.text)).toEqual([
-      "p - Provider (connected) (OAuth)", JSON.stringify({ url: "https://example.com" }, null, 2),
+      "Providers (page 1):\np - Provider (connected) (OAuth)", JSON.stringify({ url: "https://example.com" }, null, 2),
       "Provider OAuth completed."
     ]);
+  });
+
+  it("paginates provider OAuth lists", async () => {
+    const { gateway, callbacks, sent } = setup();
+    callbacks.listProviderAuth.mockResolvedValue({
+      providers: Array.from({ length: 12 }, (_, index) => ({
+        id: `provider-${index + 1}`,
+        name: `Provider ${index + 1}`
+      })),
+      connected: [],
+      oauthProviders: []
+    });
+    await gateway.handleUpdate(message(7, "/agent_authorize"));
+    expect(sent().at(-1).text).toContain("Providers (page 1)");
+    expect(sent().at(-1).text).toContain("provider-10");
+    expect(sent().at(-1).text).not.toContain("provider-11");
+    expect(sent().at(-1).reply_markup.inline_keyboard).toEqual([
+      [{ text: "Load next page", callback_data: "aprovider:1" }]
+    ]);
+
+    await gateway.handleUpdate(menuCallback("aprovider:1"));
+    expect(sent().at(-1).text).toContain("Providers (page 2)");
+    expect(sent().at(-1).text).toContain("provider-11");
+    expect(sent().at(-1).text).toContain("provider-12");
   });
 
   it("restarts the agent associated with its Telegram topic", async () => {

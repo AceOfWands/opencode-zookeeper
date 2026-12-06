@@ -25,6 +25,7 @@ import {
   handleDeleteSessionCallback, handleDeleteSessionPageCallback,
   handleSessionPageCallback, handleSessionSelectCallback
 } from "./commands/sessions.js";
+import { handleProviderPageCallback } from "./commands/oauth.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./commands/context.js";
 import { createTelegramCallbackRouter } from "./callbacks/register.js";
 import type { CallbackRouter } from "./callbacks/router.js";
@@ -33,6 +34,7 @@ import { NewSessionWizard } from "./state/new-session-wizard.js";
 import { SessionGuard } from "./state/session-guard.js";
 import { ModelBrowser } from "./state/model-browser.js";
 import { SessionBrowser } from "./state/session-browser.js";
+import { ProviderBrowser } from "./state/provider-browser.js";
 import type { InlineKeyboard } from "./ui/keyboard.js";
 
 interface TelegramFile {
@@ -104,6 +106,7 @@ export class TelegramGateway {
   private readonly permissionWidgets = new Map<number, OpenCodePermissionRequest>();
   private readonly modelBrowser = new ModelBrowser();
   private readonly sessionBrowser = new SessionBrowser();
+  private readonly providerBrowser = new ProviderBrowser();
   private readonly callbackRouter: CallbackRouter<[TelegramCallbackQuery, string]>;
   private readonly commandContext: TelegramCommandContext;
   private readonly newSessionWizard: NewSessionWizard;
@@ -154,6 +157,7 @@ export class TelegramGateway {
       sessionGuard: this.sessionGuard,
       modelBrowser: this.modelBrowser,
       sessionBrowser: this.sessionBrowser,
+      providerBrowser: this.providerBrowser,
       getMenuCategories: getTelegramMenuCategories,
       formatHelp: formatTelegramHelp
     };
@@ -170,7 +174,8 @@ export class TelegramGateway {
       questionOption: (callback, topicId) => this.handleQuestionOptionCallback(callback, topicId),
       questionCustom: (callback, topicId) => this.handleQuestionCustomCallback(callback, topicId),
       questionDone: (callback, topicId) => this.handleQuestionDoneCallback(callback, topicId),
-      permission: (callback, topicId) => this.handlePermissionCallback(callback, topicId)
+      permission: (callback, topicId) => this.handlePermissionCallback(callback, topicId),
+      providerPage: (callback, topicId) => handleProviderPageCallback(this.commandContext, callback, topicId)
     });
   }
 

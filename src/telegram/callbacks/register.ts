@@ -11,6 +11,7 @@ export interface TelegramCallbackHandlers<TCallback> {
   questionCustom: CallbackHandler<[TCallback, string]>;
   questionDone: CallbackHandler<[TCallback, string]>;
   permission: CallbackHandler<[TCallback, string]>;
+  providerPage: CallbackHandler<[TCallback, string]>;
 }
 
 export function createTelegramCallbackRouter<TCallback>(
@@ -27,5 +28,6 @@ export function createTelegramCallbackRouter<TCallback>(
   router.registerPrefix("acustom:", handlers.questionCustom);
   router.registerPrefix("adone:", handlers.questionDone);
   router.registerPrefix("ap:", handlers.permission);
+  router.registerPrefix("aprovider:", handlers.providerPage);
   return router;
 }

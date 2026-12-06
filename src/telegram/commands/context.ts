@@ -10,6 +10,7 @@ import type { NewSessionWizard } from "../state/new-session-wizard.js";
 import type { SessionGuard } from "../state/session-guard.js";
 import type { ModelBrowser } from "../state/model-browser.js";
 import type { SessionBrowser } from "../state/session-browser.js";
+import type { ProviderBrowser } from "../state/provider-browser.js";
 
 export interface InteractionCallbacks {
   getPendingByThread: (topicId: string, messageId: string) => PendingAgentQuestion | undefined;
@@ -69,6 +70,7 @@ export interface TelegramCommandContext {
   sessionGuard: SessionGuard;
   modelBrowser: ModelBrowser;
   sessionBrowser: SessionBrowser;
+  providerBrowser: ProviderBrowser;
   getMenuCategories(): TelegramMenuCategory[];
   formatHelp(): string;
 }

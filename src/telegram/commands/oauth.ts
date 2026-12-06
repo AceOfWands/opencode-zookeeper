@@ -2,26 +2,59 @@ import { OAuthUnsupportedError } from "../../agents/interactions.js";
 import type { InteractionCallbacks, TelegramCommandContext, TelegramCommandInput } from "./context.js";
 import type { TelegramCommand } from "./registry.js";
 
-type OAuthContext = Pick<TelegramCommandContext, "send" | "requireAgent"> & {
+type OAuthContext = Pick<TelegramCommandContext, "send" | "sendWithKeyboard" | "requireAgent" | "providerBrowser"> & {
   callbacks: Pick<
     InteractionCallbacks,
     "listProviderAuth" | "authorizeProviderOAuth" | "completeProviderOAuth"
   >;
 };
 
+type OAuthPageCallback = { id: string; data?: string };
+
+async function showProviderPage(
+  context: OAuthContext,
+  topicId: string,
+  instanceId: string,
+  result: Awaited<ReturnType<InteractionCallbacks["listProviderAuth"]>>,
+  page: number
+): Promise<void> {
+  context.providerBrowser.set(topicId, instanceId, result);
+  const rendered = context.providerBrowser.formatPage(result, page);
+  if (rendered.keyboard.length) {
+    await context.sendWithKeyboard(topicId, rendered.text, rendered.keyboard);
+  } else {
+    await context.send(topicId, rendered.text);
+  }
+}
+
 export async function oauth(
   context: OAuthContext,
-  { topicId, args }: TelegramCommandInput
+  input: TelegramCommandInput
 ): Promise<void> {
+  const { topicId, args } = input;
   const instance = await context.requireAgent(topicId);
   if (!instance) return;
 
   try {
+    if (args.length === 0 && /^\s*\/agent_authorize(?:\s|$)/i.test(input.text)) {
+      await listProviders(context, instance.id, topicId);
+      return;
+    }
     await runOAuth(context, instance.id, topicId, args);
   } catch (error) {
     if (!(error instanceof OAuthUnsupportedError)) throw error;
     await context.send(topicId, `Provider '${error.providerId}' does not support OAuth authentication. Use /agent_oauth providers to list the providers with OAuth support.`);
   }
+}
+
+async function listProviders(
+  context: OAuthContext,
+  instanceId: string,
+  topicId: string | undefined
+): Promise<void> {
+  if (!topicId) return;
+  const result = await context.callbacks.listProviderAuth(instanceId);
+  await showProviderPage(context, topicId, instanceId, result, 0);
 }
 
 async function runOAuth(
@@ -32,12 +65,7 @@ async function runOAuth(
 ): Promise<void> {
   const instance = { id: instanceId };
   if (args[0] === "providers" && args.length === 1) {
-    const result = await context.callbacks.listProviderAuth(instance.id);
-    await context.send(topicId, result.providers.length
-      ? result.providers.map(provider =>
-        `${provider.id} - ${provider.name}${result.connected.includes(provider.id) ? " (connected)" : ""}${result.oauthProviders.includes(provider.id) ? " (OAuth)" : ""}`
-      ).join("\n")
-      : "No providers are available.");
+    await listProviders(context, instance.id, topicId);
   } else if (args[0] === "authorize" && args[1] && args.length === 2) {
     const result = await context.callbacks.authorizeProviderOAuth(instance.id, args[1]);
     await context.send(topicId, JSON.stringify(result, null, 2));
@@ -49,9 +77,40 @@ async function runOAuth(
   }
 }
 
+export async function handleProviderPageCallback(
+  context: Pick<TelegramCommandContext, "send" | "sendWithKeyboard" | "api" | "registry" | "providerBrowser"> & {
+    callbacks: Pick<InteractionCallbacks, "listProviderAuth">;
+  },
+  callback: OAuthPageCallback,
+  topicId: string
+): Promise<void> {
+  const page = Number(callback.data?.slice("aprovider:".length));
+  if (!Number.isSafeInteger(page) || page < 0) {
+    await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Invalid provider page.", show_alert: true });
+    return;
+  }
+  const instance = context.registry.getByTopic(topicId);
+  if (!instance) {
+    await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "This agent topic is no longer available.", show_alert: true });
+    return;
+  }
+  await context.api("answerCallbackQuery", { callback_query_id: callback.id, text: "Loading providers..." });
+  let result = context.providerBrowser.get(topicId, instance.id);
+  if (!result) {
+    result = await context.callbacks.listProviderAuth(instance.id);
+  }
+  context.providerBrowser.set(topicId, instance.id, result);
+  const rendered = context.providerBrowser.formatPage(result, page);
+  if (rendered.keyboard.length) {
+    await context.sendWithKeyboard(topicId, rendered.text, rendered.keyboard);
+  } else {
+    await context.send(topicId, rendered.text);
+  }
+}
+
 export const oauthCommand: TelegramCommand = {
   name: "agent_oauth",
-  aliases: [],
+  aliases: ["agent_authorize"],
   description: "Manage provider OAuth",
   menu: [{
     category: "Providers",
