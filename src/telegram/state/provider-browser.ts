@@ -33,17 +33,20 @@ export class ProviderBrowser {
     result: ProviderAuthList,
     page: number
   ): { text: string; keyboard: InlineKeyboard } {
-    const { items, start } = paginate(result.providers, page, this.pageSize);
+    const oauthProviders = result.providers.filter(provider =>
+      result.oauthProviders.includes(provider.id)
+    );
+    const { items, start } = paginate(oauthProviders, page, this.pageSize);
     const text = items.length
-      ? `Providers (page ${page + 1}):\n${items.map(provider =>
+      ? `OAuth providers (page ${page + 1}):\n${items.map(provider =>
         `${provider.id} - ${provider.name}${result.connected.includes(provider.id) ? " (connected)" : ""}${result.oauthProviders.includes(provider.id) ? " (OAuth)" : ""}`
       ).join("\n")}`
-      : "No providers are available.";
+      : "No OAuth providers are available.";
     const keyboard: InlineKeyboard = [];
     if (page > 0) {
       keyboard.push([inlineButton("Previous page", `aprovider:${page - 1}`)]);
     }
-    if (start + items.length < result.providers.length) {
+    if (start + items.length < oauthProviders.length) {
       keyboard.push([inlineButton("Load next page", `aprovider:${page + 1}`)]);
     }
     return { text, keyboard };

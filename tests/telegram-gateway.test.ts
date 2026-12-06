@@ -596,9 +596,9 @@ describe("Telegram private topics", () => {
     expect(callbacks.completeProviderOAuth).toHaveBeenCalledWith("agent-7", "p", "code");
     expect(sent().map(payload => payload.text)).toEqual([
       "Loading providers...",
-      "Providers (page 1):\np - Provider (connected) (OAuth)",
+      "OAuth providers (page 1):\np - Provider (connected) (OAuth)",
       "Loading providers...",
-      "Providers (page 1):\np - Provider (connected) (OAuth)",
+      "OAuth providers (page 1):\np - Provider (connected) (OAuth)",
       "Starting provider authorization...",
       "<b>OAuth authorization for 'p'</b>\n\n<a href=\"https://example.com\">Open authorization page</a>\n\nSign in and copy the verification code.\n\nAfter authorizing, send the returned code with:\n<code>/agent_oauth callback p &lt;code&gt;</code>",
       "Completing provider authorization...",
@@ -674,23 +674,24 @@ describe("Telegram private topics", () => {
   it("paginates provider OAuth lists", async () => {
     const { gateway, callbacks, sent } = setup();
     callbacks.listProviderAuth.mockResolvedValue({
-      providers: Array.from({ length: 12 }, (_, index) => ({
+      providers: Array.from({ length: 13 }, (_, index) => ({
         id: `provider-${index + 1}`,
         name: `Provider ${index + 1}`
       })),
       connected: [],
-      oauthProviders: []
+      oauthProviders: Array.from({ length: 12 }, (_, index) => `provider-${index + 1}`)
     });
     await gateway.handleUpdate(message(7, "/agent_authorize"));
-    expect(sent().at(-1).text).toContain("Providers (page 1)");
+    expect(sent().at(-1).text).toContain("OAuth providers (page 1)");
     expect(sent().at(-1).text).toContain("provider-10");
     expect(sent().at(-1).text).not.toContain("provider-11");
+    expect(sent().at(-1).text).not.toContain("provider-13");
     expect(sent().at(-1).reply_markup.inline_keyboard).toEqual([
       [{ text: "Load next page", callback_data: "aprovider:1" }]
     ]);
 
     await gateway.handleUpdate(menuCallback("aprovider:1"));
-    expect(sent().at(-1).text).toContain("Providers (page 2)");
+    expect(sent().at(-1).text).toContain("OAuth providers (page 2)");
     expect(sent().at(-1).text).toContain("provider-11");
     expect(sent().at(-1).text).toContain("provider-12");
   });
