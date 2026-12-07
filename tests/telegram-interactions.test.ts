@@ -63,7 +63,8 @@ it("persists and resolves Telegram question and permission replies against the a
   const draft = {
     sessionId: "session", onText: vi.fn(), resolve: vi.fn(), reject: vi.fn(), text: "",
     textParts: new Map(), reasoningParts: new Map(), activeReasoningPartId: undefined,
-    partTypes: new Map(), pendingDeltas: new Map(), assistantMessageIds: new Set()
+    partTypes: new Map(), pendingDeltas: new Map(), assistantMessageIds: new Set(),
+    waitingForInteractions: new Set<string>()
   };
   (service as unknown as { draftListeners: Map<string, typeof draft> }).draftListeners.set("agent", draft);
   const fetchMock = vi.fn().mockImplementation(async () => new Response("true", { status: 200 }));
@@ -88,15 +89,15 @@ it("persists and resolves Telegram question and permission replies against the a
   };
   service.startOpenCodeEventWatcher("agent", client as never, "session");
   stopWatcher = () => service.stopOpenCodeEventWatcher("agent");
-  await vi.waitFor(() => expect(draft.resolve).toHaveBeenCalledWith("Final"));
+  await vi.waitFor(() => expect(service.getPendingPermission("77", "502")).toBeDefined());
 
   const question = service.getPendingQuestion("77", "501");
   const permission = service.getPendingPermission("77", "502");
   expect(question).toBeDefined();
   expect(permission).toBeDefined();
   expect(draft.onText).toHaveBeenCalledWith("Draft");
-  expect(draft.resolve).toHaveBeenCalledOnce();
-  expect(client.messages).toHaveBeenCalledOnce();
+  expect(draft.resolve).not.toHaveBeenCalled();
+  expect(client.messages).not.toHaveBeenCalled();
   expect(observedQuestion).toHaveBeenCalledOnce();
   expect(observedQuestion).toHaveBeenCalledWith(expect.objectContaining({ type: "question.asked" }));
   unsubscribe();
@@ -106,6 +107,16 @@ it("persists and resolves Telegram question and permission replies against the a
   await service.replyToPermission(permission!, "123", "always");
   expect(service.getPendingQuestion("77", "501")).toBeUndefined();
   expect(service.getPendingPermission("77", "502")).toBeUndefined();
+  await (service as unknown as {
+    handleDraftEvent(id: string, sessionId: string, client: never, event: {
+      type: string; properties: Record<string, unknown>;
+    }): Promise<void>;
+  }).handleDraftEvent("agent", "session", client as never, {
+    type: "session.idle",
+    properties: { sessionID: "session" }
+  });
+  expect(draft.resolve).toHaveBeenCalledWith("Final");
+  expect(client.messages).toHaveBeenCalledOnce();
   expect(fetchMock).toHaveBeenCalledWith(
     "http://opencode/question/question/reply", expect.objectContaining({ body: JSON.stringify({ answers: [["Yes"]] }) })
   );
@@ -225,7 +236,8 @@ it("reports an assistant error found when the session becomes idle", async () =>
   const draft = {
     sessionId: "session", onText: vi.fn(), resolve: vi.fn(), reject: vi.fn(), text: "",
     textParts: new Map(), reasoningParts: new Map(), activeReasoningPartId: undefined,
-    partTypes: new Map(), pendingDeltas: new Map(), assistantMessageIds: new Set<string>()
+    partTypes: new Map(), pendingDeltas: new Map(), assistantMessageIds: new Set<string>(),
+    waitingForInteractions: new Set<string>()
   };
   (service as unknown as { draftListeners: Map<string, typeof draft> }).draftListeners.set("agent", draft);
   const client = {

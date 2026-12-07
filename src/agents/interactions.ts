@@ -62,6 +62,7 @@ export class AgentInteractionService {
     partTypes: Map<string, "text" | "reasoning">;
     pendingDeltas: Map<string, string>;
     assistantMessageIds: Set<string>;
+    waitingForInteractions: Set<string>;
   }>();
 
   constructor(
@@ -342,6 +343,7 @@ export class AgentInteractionService {
     }
 
     if (event.type === "session.idle") {
+      if (listener.waitingForInteractions.size > 0) return;
       let finalText = listener.text;
       try {
         const messages = await client.messages(sessionId, 20);
@@ -369,6 +371,7 @@ export class AgentInteractionService {
       return;
     }
     if (properties.sessionID !== sessionId) return;
+    this.draftListeners.get(id)?.waitingForInteractions.add(`question:${properties.id}`);
     const instance = this.registry.get(id);
     if (!instance?.telegramTopicId) throw new Error("Cannot deliver an agent question without a Telegram topic");
     const created = this.questions.create({
@@ -389,6 +392,7 @@ export class AgentInteractionService {
       return;
     }
     if (properties.sessionID !== sessionId) return;
+    this.draftListeners.get(id)?.waitingForInteractions.add(`permission:${properties.id}`);
     const instance = this.registry.get(id);
     if (!instance?.telegramTopicId) throw new Error("Cannot deliver an agent permission without a Telegram topic");
     const created = this.permissions.create(id, instance.telegramTopicId, properties);
@@ -726,7 +730,8 @@ export class AgentInteractionService {
             activeReasoningPartId: undefined,
             partTypes: new Map(),
             pendingDeltas: new Map(),
-            assistantMessageIds: new Set()
+            assistantMessageIds: new Set(),
+            waitingForInteractions: new Set()
           });
         });
         try {
@@ -794,6 +799,7 @@ export class AgentInteractionService {
         { identityFingerprint: "", sessionId: claimed.sessionId }
       );
       this.questions.markAnswered(instance.id, claimed.questionId);
+      this.draftListeners.get(instance.id)?.waitingForInteractions.delete(`question:${claimed.questionId}`);
     } catch (error) {
       this.questions.release(instance.id, claimed.questionId);
       throw error;
@@ -847,6 +853,7 @@ export class AgentInteractionService {
       if (!accepted) throw new Error("OpenCode did not accept the permission decision");
       replied = true;
       this.permissions.markReplied(instance.id, claimed.permissionId);
+      this.draftListeners.get(instance.id)?.waitingForInteractions.delete(`permission:${claimed.permissionId}`);
     } catch (error) {
       if (!replied) this.permissions.release(instance.id, claimed.permissionId);
       throw error;
