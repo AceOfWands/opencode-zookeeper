@@ -55,7 +55,10 @@ export class DockerRuntime implements ContainerRuntime {
   private networkPreparations = new Map<string, Promise<void>>();
   private orchestratorContainerIdPromise?: Promise<string | undefined>;
 
-  async putTemporaryFile(id: string, filename: string, content: Buffer): Promise<string> {
+  async putTemporaryFile(id: string, sessionId: string, filename: string, content: Buffer): Promise<string> {
+    if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) {
+      throw new Error("Invalid OpenCode session ID");
+    }
     const safeName = filename.replace(/[\\/\x00-\x1f\x7f]/g, "_").slice(0, 120);
     const name = !safeName || safeName === "." || safeName === ".." ? "attachment" : safeName;
     const directory = `telegram-${randomUUID()}`;
@@ -67,7 +70,8 @@ export class DockerRuntime implements ContainerRuntime {
     const uid = Number(ids[0]);
     const gid = Number(ids[1]);
     const temporaryPath = `/tmp/${directory}`;
-    const destination = `/workspace/tmp/${directory}`;
+    const sessionDirectory = `/workspace/.sessions/${sessionId}`;
+    const destination = `${sessionDirectory}/${directory}`;
     const archive = tar.pack();
     archive.entry({ name: directory, type: "directory", mode: 0o700, uid, gid });
     archive.entry({ name: `${directory}/${name}`, mode: 0o600, uid, gid }, content);
@@ -79,8 +83,8 @@ export class DockerRuntime implements ContainerRuntime {
       await this.docker.getContainer(id).putArchive(stream, { path: "/tmp" });
       const move = await this.exec(id, "sh", [
         "-c",
-        'set -e; test ! -L /workspace/tmp; mkdir -p /workspace/tmp; test ! -e "$2"; test ! -L "$2"; mv -- "$1" "$2"',
-        "telegram-upload", temporaryPath, destination
+        'set -e; test ! -L /workspace/.sessions; mkdir -p "$3"; test ! -L "$3"; test ! -e "$2"; test ! -L "$2"; mv -- "$1" "$2"',
+        "telegram-upload", temporaryPath, destination, sessionDirectory
       ], "/workspace");
       if (move.exitCode !== 0) throw new Error(`Could not move Telegram attachment into workspace: ${move.output}`);
     } catch (error) {

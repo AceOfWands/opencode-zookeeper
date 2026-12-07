@@ -641,7 +641,7 @@ it("resumes an idle agent and copies its attachment before sending the prompt", 
   const putTemporaryFile = vi.fn(async () => {
     expect(running).toBe(true);
     expect(activity.isProcessing("agent")).toBe(true);
-    return "/workspace/tmp/telegram-test/report.txt";
+    return "/workspace/.sessions/session/telegram-test/report.txt";
   });
   const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
     const url = String(input);
@@ -658,10 +658,10 @@ it("resumes an idle agent and copies its attachment before sending the prompt", 
   await expect(service.sendMessage("agent", "Read this", undefined, {
     filename: "report.txt", content: Buffer.from("data")
   })).resolves.toBe("Done");
-  expect(putTemporaryFile).toHaveBeenCalledWith("new-container", "report.txt", Buffer.from("data"));
+  expect(putTemporaryFile).toHaveBeenCalledWith("new-container", "session", "report.txt", Buffer.from("data"));
   const prompt = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/message"));
   expect(JSON.parse(String(prompt?.[1]?.body)).parts[0].text).toBe(
-    'Read this\n\nTelegram attachment available in the agent container: "/workspace/tmp/telegram-test/report.txt"'
+    'Read this\n\nTelegram attachment available in the agent container: "/workspace/.sessions/session/telegram-test/report.txt"'
   );
   expect(activity.isProcessing("agent")).toBe(false);
   fetchMock.mockClear();

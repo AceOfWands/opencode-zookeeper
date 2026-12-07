@@ -149,15 +149,15 @@ describe("DockerRuntime", () => {
     const exec = vi.spyOn(runtime, "exec")
       .mockResolvedValueOnce({ output: "1000\n1001\n", exitCode: 0 })
       .mockResolvedValueOnce({ output: "", exitCode: 0 });
-    const filePath = await runtime.putTemporaryFile("container-id", "../report.txt", Buffer.from("data"));
-    expect(filePath).toMatch(/^\/workspace\/tmp\/telegram-[\da-f-]+\/\.\._report\.txt$/);
-    const directory = filePath.split("/")[3];
+    const filePath = await runtime.putTemporaryFile("container-id", "session-123", "../report.txt", Buffer.from("data"));
+    expect(filePath).toMatch(/^\/workspace\/\.sessions\/session-123\/telegram-[\da-f-]+\/\.\._report\.txt$/);
+    const directory = filePath.split("/")[4];
     expect(entries).toEqual([
       expect.objectContaining({ name: directory, mode: 0o700, uid: 1000, gid: 1001 }),
       { name: `${directory}/.._report.txt`, mode: 0o600, uid: 1000, gid: 1001, content: "data" }
     ]);
     expect(exec).toHaveBeenLastCalledWith("container-id", "sh", expect.arrayContaining([
-      `/tmp/${directory}`, `/workspace/tmp/${directory}`
+      `/tmp/${directory}`, `/workspace/.sessions/session-123/${directory}`
     ]), "/workspace");
   });
 
@@ -171,7 +171,7 @@ describe("DockerRuntime", () => {
       .mockResolvedValueOnce({ output: "1000\n1000\n", exitCode: 0 })
       .mockResolvedValueOnce({ output: "permission denied", exitCode: 1 })
       .mockResolvedValueOnce({ output: "", exitCode: 0 });
-    await expect(runtime.putTemporaryFile("container-id", "file.txt", Buffer.from("data")))
+    await expect(runtime.putTemporaryFile("container-id", "session-123", "file.txt", Buffer.from("data")))
       .rejects.toThrow("permission denied");
     expect(exec).toHaveBeenLastCalledWith("container-id", "rm",
       ["-rf", "--", expect.stringMatching(/^\/tmp\/telegram-[\da-f-]+$/)], "/workspace");

@@ -826,15 +826,15 @@ export class AgentInteractionService {
       if (!instance?.containerId || !instance.opencodeUrl || instance.status !== "running") {
         throw new Error("Agent is not running");
       }
-      if (attachment) {
-        if (!this.runtime) throw new Error("Container file transfer is not configured");
-        const filePath = await this.runtime.putTemporaryFile(instance.containerId, attachment.filename, attachment.content);
-        text = [text, `Telegram attachment available in the agent container: ${JSON.stringify(filePath)}`].filter(Boolean).join("\n\n");
-      }
       const statePath = this.stateFile(id);
       const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
       const sessionId = state.sessionId;
       if (!sessionId) throw new Error("OpenCode session state is missing");
+      if (attachment) {
+        if (!this.runtime) throw new Error("Container file transfer is not configured");
+        const filePath = await this.runtime.putTemporaryFile(instance.containerId, sessionId, attachment.filename, attachment.content);
+        text = [text, `Telegram attachment available in the agent container: ${JSON.stringify(filePath)}`].filter(Boolean).join("\n\n");
+      }
       const legacyModel = legacyModelForSession(state, sessionId);
       const saveInteractionTime = async () => {
         await updateInstanceState<InstanceState>(
