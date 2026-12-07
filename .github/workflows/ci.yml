@@ -9,8 +9,7 @@ on:
       - main
 
 permissions:
-  contents: read
-  code-quality: write
+  contents: write
 
 jobs:
   test:
