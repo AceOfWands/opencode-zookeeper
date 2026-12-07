@@ -40,7 +40,7 @@ jobs:
       - name: Calculate coverage percentage
         id: coverage
         run: |
-          PERCENTAGE=$(node -p "require('./coverage/coverage-summary.json').total.lines.pct.toFixed(2)")
+          PERCENTAGE=$(node -p "Number(require('./coverage/coverage-summary.json').total.lines.pct).toFixed(2)")
           echo "percentage=${PERCENTAGE}%" >> "$GITHUB_OUTPUT"
 
       - name: Publish coverage badge
