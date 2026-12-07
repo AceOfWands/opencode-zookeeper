@@ -4,6 +4,13 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  code-quality: write
 
 jobs:
   test:
@@ -12,6 +19,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -22,8 +31,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run tests and generate Cobertura coverage
-        run: npx nyc --reporter=cobertura npm test
+      - name: Run tests
+        run: npx nyc npm test
+
+      - name: Generate Cobertura report
+        run: npx nyc report --reporter=cobertura
 
       - name: Upload Cobertura report
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
