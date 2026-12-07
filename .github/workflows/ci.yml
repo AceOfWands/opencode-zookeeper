@@ -34,13 +34,17 @@ jobs:
       - name: Run tests
         run: npx nyc npm test
 
-      - name: Generate Cobertura report
-        run: npx nyc report --reporter=cobertura
+      - name: Generate coverage reports
+        run: npx nyc report --reporter=cobertura --reporter=json-summary
 
-      - name: Upload Cobertura report
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/upload-code-coverage@v1
+      - name: Calculate coverage percentage
+        id: coverage
+        run: |
+          PERCENTAGE=$(node -p "require('./coverage/coverage-summary.json').total.lines.pct.toFixed(2)")
+          echo "percentage=${PERCENTAGE}%" >> "$GITHUB_OUTPUT"
+
+      - name: Publish coverage badge
+        uses: linkdata/gitcoverage@v11
         with:
-          language: JavaScript
-          label: code-coverage/nyc
-          file: coverage/cobertura-coverage.xml
+          coverage: ${{ steps.coverage.outputs.percentage }}
+          token: ${{ github.token }}

@@ -5,7 +5,7 @@
 # OpenCode Agent Orchestrator
 
 [![CI](https://github.com/AceOfWands/opencode-zookeeper/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AceOfWands/opencode-zookeeper/actions/workflows/ci.yml)
-[![Coverage: Cobertura](https://img.shields.io/badge/coverage-Cobertura-blue)](https://github.com/AceOfWands/opencode-zookeeper/actions/workflows/ci.yml)
+[![Coverage](https://github.com/AceOfWands/opencode-zookeeper/blob/gitcoverage/main/badge.svg)](#)
 
 TypeScript/Node.js orchestrator for persistent OpenCode agents, each mapped to a dedicated topic in the owner's private Telegram bot chat. It supports an identity catalog, per-instance workspaces, optional SSH key mounts, repository bootstrap, OpenCode skills, SQLite metadata, Docker Engine API (including Podman's Docker-compatible API), and opt-in proactive scheduling.
 
