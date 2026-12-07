@@ -31,4 +31,4 @@ jobs:
         with:
           language: JavaScript
           label: code-coverage/nyc
-          path: coverage/cobertura-coverage.xml
+          file: coverage/cobertura-coverage.xml
