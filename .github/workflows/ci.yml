@@ -30,11 +30,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run tests
-        run: npx nyc npm test
-
-      - name: Generate coverage reports
-        run: npx nyc report --reporter=cobertura --reporter=json-summary
+      - name: Run tests with coverage
+        run: npx vitest run --coverage
 
       - name: Calculate coverage percentage
         id: coverage
