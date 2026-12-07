@@ -111,6 +111,27 @@ afterEach(() => {
 });
 
 describe("Telegram private topics", () => {
+  it("pins and edits a topic context message", async () => {
+    const { gateway, sent } = setup();
+
+    await expect(gateway.postPinnedMessage("7", "244 / 200k token (0%) | Identita: software-architect@1.0.0 | Provider/modello: opencode/big-pickle"))
+      .resolves.toBeGreaterThan(0);
+    await expect(gateway.editPinnedMessage("7", 100, "111 / 300k token (0%) | Identita: id-reg@1.2.0 | Provider/modello: opencode/boh-free"))
+      .resolves.toBe(true);
+
+    expect(sent()).toContainEqual(expect.objectContaining({
+      chat_id: "123",
+      message_id: expect.any(Number),
+      disable_notification: true
+    }));
+    expect(sent()).toContainEqual(expect.objectContaining({
+      chat_id: "123",
+      message_thread_id: 7,
+      message_id: 100,
+      text: "111 / 300k token (0%) | Identita: id-reg@1.2.0 | Provider/modello: opencode/boh-free"
+    }));
+  });
+
   it("shows an in-progress draft while an orchestrator response is pending", async () => {
     const { gateway, onMessage, sent } = setup();
     let finish: ((value: string) => void) | undefined;

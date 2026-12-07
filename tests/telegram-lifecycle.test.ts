@@ -51,6 +51,7 @@ function setup() {
   const telegram = {
     createTopic: vi.fn().mockResolvedValue("77"),
     postMessage: vi.fn().mockResolvedValue(undefined),
+    postPinnedMessage: vi.fn().mockResolvedValue(101),
     deleteTopic: vi.fn().mockResolvedValue(undefined)
   };
   const interactions = {
@@ -78,6 +79,8 @@ describe("Telegram agent lifecycle", () => {
     expect(instance).toMatchObject({ telegramTopicId: "77", status: "running" });
     expect(interactions.startOpenCodeEventWatcher).toHaveBeenCalledOnce();
     expect(telegram.postMessage).toHaveBeenCalledWith("77", expect.stringContaining("Agent"));
+    expect(telegram.postPinnedMessage).toHaveBeenCalledWith("77", expect.stringContaining("Utilizzo: dati disponibili dopo la prima risposta del modello."));
+    expect(telegram.postPinnedMessage).toHaveBeenCalledWith("77", expect.stringContaining("Identita: test@1.0"));
   });
 
   it("removes the topic, container and record if startup fails after provisioning", async () => {

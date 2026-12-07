@@ -17,10 +17,38 @@ export interface OpenCodeSessionsResponse {
   cursor?: { next?: string; previous?: string };
 }
 export interface OpenCodeMessage {
-  info?: { id?: string; role?: string; model?: OpenCodePromptModel; error?: unknown };
+  info?: {
+    id?: string;
+    role?: string;
+    model?: OpenCodePromptModel;
+    error?: unknown;
+    tokens?: {
+      input?: number;
+      inputTokens?: number;
+      output?: number;
+      outputTokens?: number;
+      cache?: { read?: number; write?: number };
+    };
+    usage?: {
+      input?: number;
+      inputTokens?: number;
+      output?: number;
+      outputTokens?: number;
+      cachedInputTokens?: number;
+    };
+  };
   parts?: Array<{ type?: string; text?: string }>;
 }
-export interface OpenCodeModel { id?: string; name?: string }
+export interface OpenCodeModel {
+  id?: string;
+  name?: string;
+  limit?: {
+    context?: number;
+    output?: number;
+  };
+  context_window?: number;
+  contextWindow?: number;
+}
 export interface OpenCodePromptModel { providerID: string; modelID: string }
 export interface OpenCodeProvider { id: string; name: string; models?: Record<string, OpenCodeModel> }
 export interface OpenCodeProviderList {
@@ -460,5 +488,18 @@ export class OpenCodeClient {
       .filter(part => part.type === "text" && typeof part.text === "string")
       .map(part => part.text)
       .join("\n").trim();
+  }
+  static extractContextUsage(message: OpenCodeMessage): number | undefined {
+    const info = message.info;
+    if (!info) return undefined;
+    const candidates = [
+      info.tokens?.inputTokens,
+      info.tokens?.input,
+      info.usage?.inputTokens,
+      info.usage?.input,
+      info.usage?.cachedInputTokens
+    ];
+    const value = candidates.find(candidate => typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0);
+    return value;
   }
 }

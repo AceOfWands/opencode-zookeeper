@@ -1,6 +1,18 @@
 import { expect, it, vi } from "vitest";
 import { OpenCodeClient, OpenCodeInteractionError } from "../src/opencode/client.js";
 
+it("extracts context usage from supported OpenCode token fields", () => {
+  expect(OpenCodeClient.extractContextUsage({
+    info: { role: "assistant", tokens: { input: 42000, output: 1200 } }
+  })).toBe(42000);
+  expect(OpenCodeClient.extractContextUsage({
+    info: { role: "assistant", usage: { inputTokens: 55000, outputTokens: 900 } }
+  })).toBe(55000);
+  expect(OpenCodeClient.extractContextUsage({
+    info: { role: "assistant" }
+  })).toBeUndefined();
+});
+
 it.each([401, 403])("reports provider API access errors without exposing response details (%s)", statusCode => {
   const error = new OpenCodeInteractionError({
     name: "APIError", data: { statusCode, message: "private details", responseBody: "secret" }

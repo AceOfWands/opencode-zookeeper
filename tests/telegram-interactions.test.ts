@@ -118,7 +118,7 @@ it("persists and resolves Telegram question and permission replies against the a
     properties: { sessionID: "session" }
   });
   expect(draft.resolve).toHaveBeenCalledWith("Final");
-  expect(client.messages).toHaveBeenCalledOnce();
+  expect(client.messages).toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledWith(
     "http://opencode/question/question/reply", expect.objectContaining({ body: JSON.stringify({ answers: [["Yes"]] }) })
   );

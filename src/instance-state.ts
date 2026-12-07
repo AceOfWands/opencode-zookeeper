@@ -7,6 +7,7 @@ export interface InstanceState {
   identityFingerprint: string;
   lastAutonomyAt?: number;
   lastInteractionAt?: number;
+  pinnedTelegramMessageId?: number;
   legacySessionModels?: Array<{ sessionId: string; model: OpenCodePromptModel }>;
 }
 

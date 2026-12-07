@@ -459,6 +459,31 @@ export class TelegramGateway {
     await this.send(topicId, text);
   }
 
+  async postPinnedMessage(topicId: string, text: string): Promise<number> {
+    const messageId = await this.send(topicId, text);
+    await this.api("pinChatMessage", {
+      chat_id: config.TELEGRAM_OWNER_USER_ID,
+      message_id: messageId,
+      disable_notification: true
+    });
+    return messageId;
+  }
+
+  async editPinnedMessage(topicId: string, messageId: number, text: string): Promise<boolean> {
+    try {
+      await this.api("editMessageText", {
+        chat_id: config.TELEGRAM_OWNER_USER_ID,
+        message_thread_id: Number(topicId),
+        message_id: messageId,
+        text
+      });
+      return true;
+    } catch (error) {
+      logger.warn({ err: error, topicId, messageId }, "Telegram pinned context message edit failed");
+      return false;
+    }
+  }
+
   async uploadFile(topicId: string, filename: string, content: Buffer, comment?: string): Promise<void> {
     const form = new FormData();
     form.set("chat_id", config.TELEGRAM_OWNER_USER_ID ?? "");

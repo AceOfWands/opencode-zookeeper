@@ -84,6 +84,17 @@ export class AgentLifecycleService {
       if (topicId) {
         await this.telegram.postMessage(topicId,
           `Hello, I'm ${displayName}. My identity is ${identityId}@${identity.manifest.version}. How can I help?`);
+        if (typeof this.telegram.postPinnedMessage === "function") {
+          const pinnedMessageId = await this.telegram.postPinnedMessage(
+            topicId,
+            `Utilizzo: dati disponibili dopo la prima risposta del modello. | Identita: ${identityId}@${identity.manifest.version} | Provider/modello: n/d`
+          );
+          await updateInstanceState<InstanceState>(
+            this.stateFile(id),
+            state => { state.pinnedTelegramMessageId = pinnedMessageId; },
+            { identityFingerprint: identity.fingerprint, sessionId: undefined }
+          );
+        }
       }
       return instance;
     } catch (error) {

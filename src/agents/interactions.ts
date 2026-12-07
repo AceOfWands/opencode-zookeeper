@@ -353,6 +353,106 @@ export class AgentInteractionService {
     }
   }
 
+  private formatContextTokens(value: number): string {
+    if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1)}M`;
+    if (value >= 1_000) return `${(value / 1_000).toFixed(value % 1_000 === 0 ? 0 : 1)}k`;
+    return String(value);
+  }
+
+  private formatPinnedContext(
+    identity: string,
+    providerId?: string,
+    modelId?: string,
+    used?: number,
+    limit?: number
+  ): string {
+    const lines = [
+      `Identita: ${identity}`,
+      `Provider/modello: ${providerId && modelId ? `${providerId}/${modelId}` : "n/d"}`
+    ];
+    if (used === undefined) {
+      lines.unshift(limit
+        ? `Utilizzo: n/d\nLimite: ${this.formatContextTokens(limit)}`
+        : "Utilizzo: n/d");
+      return lines.join("\n");
+    }
+    if (!limit || limit <= 0) {
+      lines.unshift(`Utilizzati: ${this.formatContextTokens(used)} token`);
+      return lines.join("\n");
+    }
+    const boundedUsed = Math.min(used, limit);
+    const percentage = Math.round((boundedUsed / limit) * 100);
+    lines.unshift(
+      `${this.formatContextTokens(boundedUsed)} / ${this.formatContextTokens(limit)} token (${percentage}%)`
+    );
+    return lines.join(" | ");
+  }
+
+  private async updatePinnedContext(id: string, sessionId: string, client: OpenCodeClient): Promise<void> {
+    const instance = this.registry.get(id);
+    if (!instance?.telegramTopicId) return;
+    const identity = `${instance.identityId}@${instance.identityVersion}`;
+
+    let used: number | undefined;
+    try {
+      const messages = await client.messages(sessionId, 20);
+      const latestAssistant = [...messages].reverse().find(message =>
+        message.info?.role === "assistant"
+      );
+      if (latestAssistant) used = OpenCodeClient.extractContextUsage(latestAssistant);
+    } catch (error) {
+      logger.warn({ err: error, instanceId: id, sessionId }, "Could not read context usage for pinned message");
+    }
+
+    let limit: number | undefined;
+    let providerId: string | undefined;
+    let modelId: string | undefined;
+    try {
+      const state = JSON.parse(await fs.readFile(this.stateFile(id), "utf8")) as InstanceState;
+      const legacyModel = legacyModelForSession(state, sessionId);
+      const session = await client.session(sessionId);
+      const selected = legacyModel
+        ? { providerID: legacyModel.providerID, id: legacyModel.modelID }
+        : session.data.model;
+      if (selected) {
+        providerId = selected.providerID;
+        modelId = selected.id;
+        const providers = await client.providers();
+        const provider = providers.all.find(item => item.id === selected.providerID);
+        const model = provider?.models?.[selected.id];
+        limit = model?.limit?.context
+          ?? model?.contextWindow
+          ?? model?.context_window;
+      }
+    } catch (error) {
+      logger.warn({ err: error, instanceId: id, sessionId }, "Could not read context limit for pinned message");
+    }
+
+    const text = this.formatPinnedContext(identity, providerId, modelId, used, limit);
+    const statePath = this.stateFile(id);
+    const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+    if (typeof this.telegram.editPinnedMessage === "function" && state.pinnedTelegramMessageId) {
+      try {
+        await this.telegram.editPinnedMessage(instance.telegramTopicId, state.pinnedTelegramMessageId, text);
+      } catch (error) {
+        logger.warn({ err: error, instanceId: id, topicId: instance.telegramTopicId }, "Could not update pinned context message");
+      }
+      return;
+    }
+    if (typeof this.telegram.postPinnedMessage === "function") {
+      try {
+        const messageId = await this.telegram.postPinnedMessage(instance.telegramTopicId, text);
+        await updateInstanceState<InstanceState>(
+          statePath,
+          current => { current.pinnedTelegramMessageId = messageId; },
+          { identityFingerprint: "", sessionId }
+        );
+      } catch (error) {
+        logger.warn({ err: error, instanceId: id, topicId: instance.telegramTopicId }, "Could not pin context message");
+      }
+    }
+  }
+
   private async finishDraft(
     id: string,
     listener: (typeof this.draftListeners) extends Map<string, infer T> ? T : never,
@@ -373,6 +473,7 @@ export class AgentInteractionService {
       const assistantText = [...messages].reverse()
         .find(message => message.info?.role === "assistant" && OpenCodeClient.extractText(message));
       if (assistantText) finalText = OpenCodeClient.extractText(assistantText);
+      await this.updatePinnedContext(id, listener.sessionId, activeClient);
     } catch (error) {
       logger.warn({ err: error, instanceId: id, sessionId: listener.sessionId }, "Could not fetch final OpenCode message text");
     }
@@ -543,9 +644,10 @@ export class AgentInteractionService {
           current.legacySessionModels = (current.legacySessionModels ?? []).filter(entry => entry.sessionId !== sessionId);
           current.legacySessionModels.push({ sessionId, model: { providerID: providerId, modelID: modelId } });
         }, { identityFingerprint: "" });
-        return;
+      } else {
+        await client.switchSessionModel(sessionId, providerId, modelId);
       }
-      await client.switchSessionModel(sessionId, providerId, modelId);
+      await this.updatePinnedContext(instanceId, sessionId, client);
     });
   }
 
@@ -584,6 +686,7 @@ export class AgentInteractionService {
         if (!model) throw new Error("No model is available for this session; select one with /models first");
       }
       await client.compactSession(sessionId, model);
+      await this.updatePinnedContext(instanceId, sessionId, client);
     });
   }
 
@@ -602,6 +705,7 @@ export class AgentInteractionService {
       );
       this.stopOpenCodeEventWatcher(instanceId);
       this.startOpenCodeEventWatcher(instanceId, client, session.id);
+      await this.updatePinnedContext(instanceId, session.id, client);
       return session;
     });
   }
@@ -624,6 +728,7 @@ export class AgentInteractionService {
       if (replacement) {
         this.stopOpenCodeEventWatcher(instanceId);
         this.startOpenCodeEventWatcher(instanceId, client, replacement.id);
+        await this.updatePinnedContext(instanceId, replacement.id, client);
       }
       await updateInstanceState<InstanceState>(statePath, async state => {
         if (state.sessionId === sessionId) throw new Error("Cannot delete the currently selected session");
@@ -655,6 +760,7 @@ export class AgentInteractionService {
       );
       this.stopOpenCodeEventWatcher(instanceId);
       this.startOpenCodeEventWatcher(instanceId, client, session.id);
+      await this.updatePinnedContext(instanceId, session.id, client);
       return session;
     });
   }
@@ -770,6 +876,7 @@ export class AgentInteractionService {
       const message = await client.prompt(sessionId, text, legacyModel);
       if (message.info?.error !== undefined) throw new OpenCodeInteractionError(message.info.error);
       await saveInteractionTime();
+      await this.updatePinnedContext(id, sessionId, client);
       return OpenCodeClient.extractText(message) || "I completed the request but returned no text.";
     } finally {
       this.activity.end(id);
