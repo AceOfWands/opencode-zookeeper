@@ -64,7 +64,8 @@ it("persists and resolves Telegram question and permission replies against the a
     sessionId: "session", onText: vi.fn(), resolve: vi.fn(), reject: vi.fn(), text: "",
     textParts: new Map(), reasoningParts: new Map(), activeReasoningPartId: undefined,
     partTypes: new Map(), pendingDeltas: new Map(), assistantMessageIds: new Set(),
-    waitingForInteractions: new Set<string>()
+    waitingForInteractions: new Set<string>(), pendingSessionIdle: false,
+    client: undefined as never
   };
   (service as unknown as { draftListeners: Map<string, typeof draft> }).draftListeners.set("agent", draft);
   const fetchMock = vi.fn().mockImplementation(async () => new Response("true", { status: 200 }));
@@ -87,6 +88,7 @@ it("persists and resolves Telegram question and permission replies against the a
       await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     }
   };
+  draft.client = client as never;
   service.startOpenCodeEventWatcher("agent", client as never, "session");
   stopWatcher = () => service.stopOpenCodeEventWatcher("agent");
   await vi.waitFor(() => expect(service.getPendingPermission("77", "502")).toBeDefined());
@@ -237,7 +239,8 @@ it("reports an assistant error found when the session becomes idle", async () =>
     sessionId: "session", onText: vi.fn(), resolve: vi.fn(), reject: vi.fn(), text: "",
     textParts: new Map(), reasoningParts: new Map(), activeReasoningPartId: undefined,
     partTypes: new Map(), pendingDeltas: new Map(), assistantMessageIds: new Set<string>(),
-    waitingForInteractions: new Set<string>()
+    waitingForInteractions: new Set<string>(), pendingSessionIdle: false,
+    client: undefined as never
   };
   (service as unknown as { draftListeners: Map<string, typeof draft> }).draftListeners.set("agent", draft);
   const client = {
@@ -251,6 +254,7 @@ it("reports an assistant error found when the session becomes idle", async () =>
       if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     }
   };
+  draft.client = client as never;
   service.startOpenCodeEventWatcher("agent", client as never, "session");
   stopWatcher = () => service.stopOpenCodeEventWatcher("agent");
   await vi.waitFor(() => expect(draft.reject).toHaveBeenCalledOnce());

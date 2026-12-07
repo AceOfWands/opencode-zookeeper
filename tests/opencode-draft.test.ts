@@ -14,6 +14,8 @@ type DraftListener = {
   pendingDeltas: Map<string, string>;
   assistantMessageIds: Set<string>;
   waitingForInteractions: Set<string>;
+  pendingSessionIdle: boolean;
+  client: never;
 };
 
 function createDraftHarness() {
@@ -36,7 +38,9 @@ function createDraftHarness() {
     partTypes: new Map(),
     pendingDeltas: new Map(),
     assistantMessageIds: new Set(),
-    waitingForInteractions: new Set()
+    waitingForInteractions: new Set(),
+    pendingSessionIdle: false,
+    client: {} as never
   };
   (service as unknown as { draftListeners: Map<string, DraftListener> })
     .draftListeners.set("agent-1", listener);

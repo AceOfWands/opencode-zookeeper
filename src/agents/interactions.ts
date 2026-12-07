@@ -63,6 +63,8 @@ export class AgentInteractionService {
     pendingDeltas: Map<string, string>;
     assistantMessageIds: Set<string>;
     waitingForInteractions: Set<string>;
+    pendingSessionIdle: boolean;
+    client: OpenCodeClient;
   }>();
 
   constructor(
@@ -343,26 +345,46 @@ export class AgentInteractionService {
     }
 
     if (event.type === "session.idle") {
-      if (listener.waitingForInteractions.size > 0) return;
-      let finalText = listener.text;
-      try {
-        const messages = await client.messages(sessionId, 20);
-        const latestAssistant = [...messages].reverse().find(message =>
-          message.info?.role === "assistant" && message.info.id && listener.assistantMessageIds.has(message.info.id));
-        if (latestAssistant?.info?.error !== undefined) {
-          this.draftListeners.delete(id);
-          listener.reject(new OpenCodeInteractionError(latestAssistant.info.error));
-          return;
-        }
-        const assistantText = [...messages].reverse()
-          .find(message => message.info?.role === "assistant" && OpenCodeClient.extractText(message));
-        if (assistantText) finalText = OpenCodeClient.extractText(assistantText);
-      } catch (error) {
-        logger.warn({ err: error, instanceId: id, sessionId }, "Could not fetch final OpenCode message text");
+      if (listener.waitingForInteractions.size > 0) {
+        listener.pendingSessionIdle = true;
+        return;
       }
-      this.draftListeners.delete(id);
-      listener.resolve(finalText);
+      await this.finishDraft(id, listener, client);
     }
+  }
+
+  private async finishDraft(
+    id: string,
+    listener: (typeof this.draftListeners) extends Map<string, infer T> ? T : never,
+    client?: OpenCodeClient
+  ): Promise<void> {
+    if (this.draftListeners.get(id) !== listener) return;
+    let finalText = listener.text;
+    try {
+      const activeClient = listener.client ?? client;
+      const messages = activeClient ? await activeClient.messages(listener.sessionId, 20) : [];
+      const latestAssistant = [...messages].reverse().find(message =>
+        message.info?.role === "assistant" && message.info.id && listener.assistantMessageIds.has(message.info.id));
+      if (latestAssistant?.info?.error !== undefined) {
+        this.draftListeners.delete(id);
+        listener.reject(new OpenCodeInteractionError(latestAssistant.info.error));
+        return;
+      }
+      const assistantText = [...messages].reverse()
+        .find(message => message.info?.role === "assistant" && OpenCodeClient.extractText(message));
+      if (assistantText) finalText = OpenCodeClient.extractText(assistantText);
+    } catch (error) {
+      logger.warn({ err: error, instanceId: id, sessionId: listener.sessionId }, "Could not fetch final OpenCode message text");
+    }
+    this.draftListeners.delete(id);
+    listener.resolve(finalText);
+  }
+
+  private async finishDraftAfterInteractions(id: string): Promise<void> {
+    const listener = this.draftListeners.get(id);
+    if (!listener || listener.waitingForInteractions.size > 0 || !listener.pendingSessionIdle) return;
+    listener.pendingSessionIdle = false;
+    await this.finishDraft(id, listener);
   }
 
   private async handleQuestionEvent(id: string, sessionId: string, properties: Record<string, unknown>): Promise<void> {
@@ -731,7 +753,9 @@ export class AgentInteractionService {
             partTypes: new Map(),
             pendingDeltas: new Map(),
             assistantMessageIds: new Set(),
-            waitingForInteractions: new Set()
+            waitingForInteractions: new Set(),
+            pendingSessionIdle: false,
+            client
           });
         });
         try {
@@ -800,6 +824,7 @@ export class AgentInteractionService {
       );
       this.questions.markAnswered(instance.id, claimed.questionId);
       this.draftListeners.get(instance.id)?.waitingForInteractions.delete(`question:${claimed.questionId}`);
+      await this.finishDraftAfterInteractions(instance.id);
     } catch (error) {
       this.questions.release(instance.id, claimed.questionId);
       throw error;
@@ -854,6 +879,7 @@ export class AgentInteractionService {
       replied = true;
       this.permissions.markReplied(instance.id, claimed.permissionId);
       this.draftListeners.get(instance.id)?.waitingForInteractions.delete(`permission:${claimed.permissionId}`);
+      await this.finishDraftAfterInteractions(instance.id);
     } catch (error) {
       if (!replied) this.permissions.release(instance.id, claimed.permissionId);
       throw error;
