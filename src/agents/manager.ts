@@ -79,6 +79,10 @@ export class AgentManager {
     return await this.interactions.selectSession(instanceId, sessionId);
   }
 
+  async forkSession(instanceId: string) {
+    return await this.interactions.forkSession(instanceId);
+  }
+
   async listSessions(instanceId: string, limit = 100, cursor?: string, search?: string) {
     return await this.interactions.listSessions(instanceId, limit, cursor, search);
   }

@@ -75,6 +75,7 @@ function setup() {
     completeProviderOAuth: vi.fn(),
     createNewSession: vi.fn(async () => ({ id: "session-new", title: "Agent - agent-7" })),
     compactSession: vi.fn(async () => {}),
+    forkSession: vi.fn(async () => ({ id: "session-forked", title: "Forked session" })),
     listSessions: vi.fn(async () => ({ data: [] })),
     selectSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId, title: "Selected session" })),
     deleteSession: vi.fn(async (_instanceId: string, _sessionId: string): Promise<{ id: string; title?: string } | undefined> => undefined),
@@ -457,6 +458,7 @@ describe("Telegram private topics", () => {
     ["/model extra", "Usage: /model"],
     ["/new_session extra", "Usage: /new_session"],
     ["/compact extra", "Usage: /compact"],
+    ["/fork extra", "Usage: /fork"],
     ["/list_sessions extra", "Usage: /list_sessions"],
     ["/search_session", "Usage: /search_session QUERY"],
     ["/models set invalid", "Usage: /models set <provider>/<model-id>"],
@@ -478,6 +480,7 @@ describe("Telegram private topics", () => {
     ["listSessions", "/search_session query", "Could not search sessions. Check the orchestrator logs."],
     ["listSessions", "/delete_session", "Could not list sessions for deletion. Check the orchestrator logs."],
     ["compactSession", "/compact", "Could not compact the session. Check the orchestrator logs and select a model if needed."],
+    ["forkSession", "/fork", "Could not fork the session. Check the orchestrator logs."],
     ["setModel", "/models set provider/model", "Could not set the model. Check the orchestrator logs."],
     ["listModels", "/models", "I could not process that message. Please check the format and orchestrator logs."],
     ["listProviderAuth", "/agent_oauth providers", "I could not process that message. Please check the format and orchestrator logs."],
@@ -499,6 +502,17 @@ describe("Telegram private topics", () => {
     expect(findTelegramCommand("compact")).toBeDefined();
     expect(getTelegramMenuCategories().find(category => category.name === "Sessions")?.commands)
       .toContainEqual({ id: "compact-session", label: "Compact session", command: "/compact" });
+  });
+
+  it("forks and switches to the new session for the agent in the topic", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/fork"));
+    expect(callbacks.forkSession).toHaveBeenCalledWith("agent-7");
+    expect(sent().at(-1).text).toBe("Session forked and selected: Forked session — session-forked");
+    const { findTelegramCommand, getTelegramMenuCategories } = await import("../src/telegram/commands/registry.js");
+    expect(findTelegramCommand("fork")).toBeDefined();
+    expect(getTelegramMenuCategories().find(category => category.name === "Sessions")?.commands)
+      .toContainEqual({ id: "fork-session", label: "Fork session", command: "/fork" });
   });
 
   it("blocks compaction while an agent prompt is running", async () => {

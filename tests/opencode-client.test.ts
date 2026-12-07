@@ -65,6 +65,29 @@ it.each(["v1", "v2"] as const)("deletes an encoded session using the %s API and 
   }
 });
 
+it.each(["v1", "v2"] as const)("forks and returns an encoded session using the %s API", async version => {
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify(
+    version === "v2"
+      ? { data: { id: "forked/1", title: "Forked session" } }
+      : { id: "forked/1", title: "Forked session" }
+  ), { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const client = new OpenCodeClient("http://localhost", "password");
+    client.apiVersion = version;
+    await expect(client.forkSession("session/1")).resolves.toEqual({
+      id: "forked/1",
+      title: "Forked session"
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      `http://localhost${version === "v2" ? "/api" : ""}/session/session%2F1/fork`,
+      expect.objectContaining({ method: "POST", body: "{}" })
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps polling for health until the configured timeout", async () => {
   const client = new OpenCodeClient("http://localhost", "password");
   const health = vi.spyOn(client, "health");

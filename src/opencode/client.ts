@@ -322,6 +322,17 @@ export class OpenCodeClient {
       : `/session/${encodedId}`;
     return this.request("PATCH", route, { title });
   }
+  async forkSession(sessionId: string): Promise<OpenCodeSession> {
+    const encodedId = encodeURIComponent(sessionId);
+    const version = await this.ensureApiVersion(`/api/session/${encodedId}/fork`);
+    const route = version === "v2"
+      ? `/api/session/${encodedId}/fork`
+      : `/session/${encodedId}/fork`;
+    const response = await this.request<unknown>("POST", route, {});
+    if (isRecord(response) && isOpenCodeSession(response.data)) return response.data;
+    if (isOpenCodeSession(response)) return response;
+    throw new Error(`OpenCode POST ${route} returned an invalid forked session`);
+  }
   async deleteSession(sessionId: string): Promise<void> {
     const encodedId = encodeURIComponent(sessionId);
     const version = await this.ensureApiVersion(`/api/session/${encodedId}`);

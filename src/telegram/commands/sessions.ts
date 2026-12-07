@@ -177,6 +177,33 @@ export async function compactSession(
   });
 }
 
+export async function forkSession(
+  context: Pick<TelegramCommandContext, "send" | "requireAgent" | "sessionGuard"> & {
+    callbacks: Pick<InteractionCallbacks, "forkSession" | "isProcessingInteraction">;
+  },
+  { topicId, args }: TelegramCommandInput
+): Promise<void> {
+  const instance = await context.requireAgent(topicId);
+  if (!instance || !topicId) return;
+  if (args.length !== 0) {
+    await context.send(topicId, "Usage: /fork");
+    return;
+  }
+  if (context.sessionGuard.isSwitchBlocked(topicId) || context.callbacks.isProcessingInteraction(instance.id)) {
+    await context.send(topicId, "Wait for the current interaction to finish before forking the session.");
+    return;
+  }
+  await context.sessionGuard.enqueuePrompt(topicId, async () => {
+    try {
+      const forked = await context.callbacks.forkSession(instance.id);
+      await context.send(topicId, `Session forked and selected: ${forked.title?.trim() || "Untitled"} — ${forked.id}`);
+    } catch (error) {
+      logger.error({ err: error, topicId, instanceId: instance.id }, "Fork OpenCode session failed");
+      await context.send(topicId, "Could not fork the session. Check the orchestrator logs.");
+    }
+  });
+}
+
 export async function searchSessions(
   context: SessionCommandContext,
   { topicId, args }: TelegramCommandInput
@@ -330,6 +357,10 @@ export const listSessionsCommand: TelegramCommand = {
 export const compactSessionCommand: TelegramCommand = {
   name: "compact", aliases: [], description: "Compact the current OpenCode session",
   menu: [{ category: "Sessions", id: "compact-session", label: "Compact session", command: "/compact" }], handler: compactSession
+};
+export const forkSessionCommand: TelegramCommand = {
+  name: "fork", aliases: [], description: "Fork and select the current OpenCode session",
+  menu: [{ category: "Sessions", id: "fork-session", label: "Fork session", command: "/fork" }], handler: forkSession
 };
 export const searchSessionsCommand: TelegramCommand = {
   name: "search_session", aliases: ["search-session"], description: "Search sessions by title",

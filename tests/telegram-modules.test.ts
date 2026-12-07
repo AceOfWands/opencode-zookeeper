@@ -7,7 +7,7 @@ import {
   agentCreate, cancel, create, identities, newSession, reboot, startAgent, status, stopAgent
 } from "../src/telegram/commands/agent.js";
 import {
-  deleteSessions, listSessions, searchSessions
+  deleteSessions, forkSession, listSessions, searchSessions
 } from "../src/telegram/commands/sessions.js";
 import { oauth } from "../src/telegram/commands/oauth.js";
 import {
@@ -245,6 +245,7 @@ describe("Telegram reusable modules", () => {
           })),
           selectSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId, title: "Auth design" })),
           deleteSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId })),
+          forkSession: vi.fn(async (_instanceId: string) => ({ id: "session-forked", title: "Forked session" })),
           isProcessingInteraction: vi.fn(() => false)
         },
         sessionBrowser: new SessionBrowser(),
@@ -292,6 +293,19 @@ describe("Telegram reusable modules", () => {
       await deleteSessions(ctx, { topicId: "7", args: ["x".repeat(101)], text: "/delete_session" });
       expect(ctx.send).toHaveBeenLastCalledWith("7", "Search text is limited to 100 characters.");
       expect(ctx.callbacks.listSessions).toHaveBeenCalledOnce();
+    });
+
+    it("forks and switches to the new session", async () => {
+      const ctx = sessionContext();
+      await forkSession(ctx, { topicId: "7", args: [], text: "/fork" });
+      expect(ctx.callbacks.forkSession).toHaveBeenCalledWith("agent-1");
+      expect(ctx.send).toHaveBeenCalledWith(
+        "7",
+        "Session forked and selected: Forked session — session-forked"
+      );
+
+      await forkSession(ctx, { topicId: "7", args: ["extra"], text: "/fork extra" });
+      expect(ctx.send).toHaveBeenLastCalledWith("7", "Usage: /fork");
     });
   });
 

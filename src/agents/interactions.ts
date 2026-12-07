@@ -710,6 +710,37 @@ export class AgentInteractionService {
     });
   }
 
+  async forkSession(instanceId: string): Promise<OpenCodeSession> {
+    return await this.withOpenCodeClient(instanceId, async client => {
+      const statePath = this.stateFile(instanceId);
+      const state = JSON.parse(await fs.readFile(statePath, "utf8")) as InstanceState;
+      if (!state.sessionId) throw new Error("OpenCode session state is missing");
+
+      const forked = await client.forkSession(state.sessionId);
+      if (!forked.id || forked.id === state.sessionId) {
+        throw new Error("OpenCode returned an invalid forked session");
+      }
+      await updateInstanceState<InstanceState>(
+        statePath,
+        current => {
+          const legacyModel = legacyModelForSession(current, state.sessionId!);
+          current.sessionId = forked.id;
+          current.lastInteractionAt = Date.now();
+          if (legacyModel) {
+            current.legacySessionModels = (current.legacySessionModels ?? [])
+              .filter(entry => entry.sessionId !== forked.id);
+            current.legacySessionModels.push({ sessionId: forked.id, model: legacyModel });
+          }
+        },
+        { identityFingerprint: "" }
+      );
+      this.stopOpenCodeEventWatcher(instanceId);
+      this.startOpenCodeEventWatcher(instanceId, client, forked.id);
+      await this.updatePinnedContext(instanceId, forked.id, client);
+      return forked;
+    });
+  }
+
   async deleteSession(instanceId: string, sessionId: string): Promise<OpenCodeSession | undefined> {
     return await this.withOpenCodeClient(instanceId, async client => {
       const instance = this.registry.get(instanceId);
