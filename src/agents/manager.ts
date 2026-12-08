@@ -83,6 +83,10 @@ export class AgentManager {
     return await this.interactions.forkSession(instanceId);
   }
 
+  async renameSession(instanceId: string, title: string) {
+    return await this.interactions.renameSession(instanceId, title);
+  }
+
   async listSessions(instanceId: string, limit = 100, cursor?: string, search?: string) {
     return await this.interactions.listSessions(instanceId, limit, cursor, search);
   }

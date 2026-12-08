@@ -204,6 +204,39 @@ export async function forkSession(
   });
 }
 
+export async function renameSession(
+  context: Pick<TelegramCommandContext, "send" | "requireAgent" | "sessionGuard" | "renameSessionWizard"> & {
+    callbacks: Pick<InteractionCallbacks, "renameSession" | "isProcessingInteraction">;
+  },
+  { topicId, args }: TelegramCommandInput
+): Promise<void> {
+  const instance = await context.requireAgent(topicId);
+  if (!instance || !topicId) return;
+  const title = args.join(" ").trim();
+  if (!title) {
+    await context.renameSessionWizard.start(instance.id, topicId);
+    return;
+  }
+  if (title.length > 100) {
+    await context.send(topicId, "Session title is limited to 100 characters.");
+    return;
+  }
+  context.renameSessionWizard.cancel(topicId);
+  if (context.sessionGuard.isSwitchBlocked(topicId) || context.callbacks.isProcessingInteraction(instance.id)) {
+    await context.send(topicId, "Wait for the current interaction to finish before renaming the session.");
+    return;
+  }
+  await context.sessionGuard.enqueuePrompt(topicId, async () => {
+    try {
+      const renamed = await context.callbacks.renameSession(instance.id, title);
+      await context.send(topicId, `Session renamed: ${renamed.title?.trim() || title} — ${renamed.id}`);
+    } catch (error) {
+      logger.error({ err: error, topicId, instanceId: instance.id }, "Rename OpenCode session failed");
+      await context.send(topicId, "Could not rename the session. Check the orchestrator logs.");
+    }
+  });
+}
+
 export async function searchSessions(
   context: SessionCommandContext,
   { topicId, args }: TelegramCommandInput
@@ -361,6 +394,15 @@ export const compactSessionCommand: TelegramCommand = {
 export const forkSessionCommand: TelegramCommand = {
   name: "fork", aliases: [], description: "Fork and select the current OpenCode session",
   menu: [{ category: "Sessions", id: "fork-session", label: "Fork session", command: "/fork" }], handler: forkSession
+};
+export const renameSessionCommand: TelegramCommand = {
+  name: "rename_session", aliases: ["rename-session"], description: "Rename the current OpenCode session",
+  menu: [{
+    category: "Sessions",
+    id: "rename-session",
+    label: "Rename session",
+    suggestion: "Use /rename_session <title> to rename the current session."
+  }], handler: renameSession
 };
 export const searchSessionsCommand: TelegramCommand = {
   name: "search_session", aliases: ["search-session"], description: "Search sessions by title",

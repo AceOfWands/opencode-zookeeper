@@ -7,7 +7,7 @@ import {
   agentCreate, cancel, create, identities, newSession, reboot, startAgent, status, stopAgent
 } from "../src/telegram/commands/agent.js";
 import {
-  deleteSessions, forkSession, listSessions, searchSessions
+  deleteSessions, forkSession, listSessions, renameSession, searchSessions
 } from "../src/telegram/commands/sessions.js";
 import { oauth } from "../src/telegram/commands/oauth.js";
 import {
@@ -246,10 +246,15 @@ describe("Telegram reusable modules", () => {
           selectSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId, title: "Auth design" })),
           deleteSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId })),
           forkSession: vi.fn(async (_instanceId: string) => ({ id: "session-forked", title: "Forked session" })),
+          renameSession: vi.fn(async (_instanceId: string, title: string) => ({ id: "session-a", title })),
           isProcessingInteraction: vi.fn(() => false)
         },
         sessionBrowser: new SessionBrowser(),
-        sessionGuard: new SessionGuard()
+        sessionGuard: new SessionGuard(),
+        renameSessionWizard: {
+          start: vi.fn(async () => {}),
+          cancel: vi.fn()
+        }
       };
     }
 
@@ -306,6 +311,13 @@ describe("Telegram reusable modules", () => {
 
       await forkSession(ctx, { topicId: "7", args: ["extra"], text: "/fork extra" });
       expect(ctx.send).toHaveBeenLastCalledWith("7", "Usage: /fork");
+    });
+
+    it("renames the current session", async () => {
+      const ctx = sessionContext();
+      await renameSession(ctx, { topicId: "7", args: ["Project", "plan"], text: "/rename_session Project plan" });
+      expect(ctx.callbacks.renameSession).toHaveBeenCalledWith("agent-1", "Project plan");
+      expect(ctx.send).toHaveBeenCalledWith("7", "Session renamed: Project plan — session-a");
     });
   });
 

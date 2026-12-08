@@ -76,6 +76,7 @@ function setup() {
     createNewSession: vi.fn(async () => ({ id: "session-new", title: "Agent - agent-7" })),
     compactSession: vi.fn(async () => {}),
     forkSession: vi.fn(async () => ({ id: "session-forked", title: "Forked session" })),
+    renameSession: vi.fn(async (_instanceId: string, title: string) => ({ id: "session-current", title })),
     listSessions: vi.fn(async () => ({ data: [] })),
     selectSession: vi.fn(async (_instanceId: string, sessionId: string) => ({ id: sessionId, title: "Selected session" })),
     deleteSession: vi.fn(async (_instanceId: string, _sessionId: string): Promise<{ id: string; title?: string } | undefined> => undefined),
@@ -481,6 +482,7 @@ describe("Telegram private topics", () => {
     ["listSessions", "/delete_session", "Could not list sessions for deletion. Check the orchestrator logs."],
     ["compactSession", "/compact", "Could not compact the session. Check the orchestrator logs and select a model if needed."],
     ["forkSession", "/fork", "Could not fork the session. Check the orchestrator logs."],
+    ["renameSession", "/rename_session Renamed", "Could not rename the session. Check the orchestrator logs."],
     ["setModel", "/models set provider/model", "Could not set the model. Check the orchestrator logs."],
     ["listModels", "/models", "I could not process that message. Please check the format and orchestrator logs."],
     ["listProviderAuth", "/agent_oauth providers", "I could not process that message. Please check the format and orchestrator logs."],
@@ -513,6 +515,28 @@ describe("Telegram private topics", () => {
     expect(findTelegramCommand("fork")).toBeDefined();
     expect(getTelegramMenuCategories().find(category => category.name === "Sessions")?.commands)
       .toContainEqual({ id: "fork-session", label: "Fork session", command: "/fork" });
+  });
+
+  it("renames the current session for the agent in the topic", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/rename-session Project plan"));
+    expect(callbacks.renameSession).toHaveBeenCalledWith("agent-7", "Project plan");
+    expect(sent().at(-1).text).toBe("Session renamed: Project plan — session-current");
+    const { findTelegramCommand, getTelegramMenuCategories } = await import("../src/telegram/commands/registry.js");
+    expect(findTelegramCommand("rename_session")).toBeDefined();
+    expect(findTelegramCommand("rename-session")).toBeDefined();
+    expect(getTelegramMenuCategories().find(category => category.name === "Sessions")?.commands)
+      .toContainEqual({ id: "rename-session", label: "Rename session", suggestion: "Use /rename_session <title> to rename the current session." });
+  });
+
+  it("asks for the new session name when rename is used without arguments", async () => {
+    const { gateway, callbacks, sent } = setup();
+    await gateway.handleUpdate(message(7, "/rename_session"));
+    expect(sent().at(-1).text).toBe("Send the new name for this session (1-100 characters).");
+
+    await gateway.handleUpdate(message(7, "Release planning"));
+    expect(callbacks.renameSession).toHaveBeenCalledWith("agent-7", "Release planning");
+    expect(sent().at(-1).text).toBe("Session renamed: Release planning — session-current");
   });
 
   it("blocks compaction while an agent prompt is running", async () => {

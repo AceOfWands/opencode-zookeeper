@@ -12,6 +12,7 @@ import type { ModelBrowser } from "../state/model-browser.js";
 import type { SessionBrowser } from "../state/session-browser.js";
 import type { ProviderBrowser } from "../state/provider-browser.js";
 import type { OAuthCodeRequestStore } from "../state/oauth-code-request.js";
+import type { RenameSessionWizard } from "../state/rename-session-wizard.js";
 
 export interface InteractionCallbacks {
   getPendingByThread: (topicId: string, messageId: string) => PendingAgentQuestion | undefined;
@@ -23,6 +24,7 @@ export interface InteractionCallbacks {
   setModel: (instanceId: string, providerId: string, modelId: string) => Promise<void>;
   selectSession: (instanceId: string, sessionId: string) => Promise<{ id: string; title?: string }>;
   forkSession: (instanceId: string) => Promise<{ id: string; title?: string }>;
+  renameSession: (instanceId: string, title: string) => Promise<{ id: string; title?: string }>;
   compactSession: (instanceId: string) => Promise<void>;
   deleteSession: (instanceId: string, sessionId: string) => Promise<{ id: string; title?: string } | undefined>;
   listSessions: (instanceId: string, limit?: number, cursor?: string, search?: string) => Promise<{
@@ -69,6 +71,7 @@ export interface TelegramCommandContext {
   createAgent(identityId: string, displayName: string): Promise<AgentInstance>;
   creationWizard: Pick<CreationWizard, "start" | "cancel">;
   newSessionWizard: Pick<NewSessionWizard, "start">;
+  renameSessionWizard: Pick<RenameSessionWizard, "start" | "cancel">;
   sessionGuard: SessionGuard;
   modelBrowser: ModelBrowser;
   sessionBrowser: SessionBrowser;

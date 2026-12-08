@@ -741,6 +741,18 @@ export class AgentInteractionService {
     });
   }
 
+  async renameSession(instanceId: string, title: string): Promise<OpenCodeSession> {
+    return await this.withOpenCodeClient(instanceId, async client => {
+      const state = JSON.parse(await fs.readFile(this.stateFile(instanceId), "utf8")) as InstanceState;
+      if (!state.sessionId) throw new Error("OpenCode session state is missing");
+      const trimmedTitle = title.trim();
+      if (!trimmedTitle) throw new Error("Session title is required");
+      await client.renameSession(state.sessionId, trimmedTitle);
+      await this.updatePinnedContext(instanceId, state.sessionId, client);
+      return { id: state.sessionId, title: trimmedTitle };
+    });
+  }
+
   async deleteSession(instanceId: string, sessionId: string): Promise<OpenCodeSession | undefined> {
     return await this.withOpenCodeClient(instanceId, async client => {
       const instance = this.registry.get(instanceId);

@@ -12,7 +12,7 @@ import { currentModelCommand, modelsCommand } from "./models.js";
 import { oauthCommand } from "./oauth.js";
 import {
   compactSessionCommand, deleteSessionsCommand, forkSessionCommand,
-  listSessionsCommand, searchSessionsCommand
+  listSessionsCommand, renameSessionCommand, searchSessionsCommand
 } from "./sessions.js";
 
 export interface TelegramCommand {
@@ -35,6 +35,7 @@ export const TELEGRAM_COMMANDS: TelegramCommand[] = [
   newSessionCommand,
   compactSessionCommand,
   forkSessionCommand,
+  renameSessionCommand,
   listSessionsCommand,
   searchSessionsCommand,
   deleteSessionsCommand,

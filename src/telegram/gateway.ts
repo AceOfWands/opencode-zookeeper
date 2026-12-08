@@ -31,6 +31,7 @@ import { createTelegramCallbackRouter } from "./callbacks/register.js";
 import type { CallbackRouter } from "./callbacks/router.js";
 import { CreationWizard } from "./state/creation-wizard.js";
 import { NewSessionWizard } from "./state/new-session-wizard.js";
+import { RenameSessionWizard } from "./state/rename-session-wizard.js";
 import { SessionGuard } from "./state/session-guard.js";
 import { ModelBrowser } from "./state/model-browser.js";
 import { SessionBrowser } from "./state/session-browser.js";
@@ -112,6 +113,7 @@ export class TelegramGateway {
   private readonly callbackRouter: CallbackRouter<[TelegramCallbackQuery, string]>;
   private readonly commandContext: TelegramCommandContext;
   private readonly newSessionWizard: NewSessionWizard;
+  private readonly renameSessionWizard: RenameSessionWizard;
   private readonly creationWizard: CreationWizard;
 
   constructor(
@@ -143,6 +145,11 @@ export class TelegramGateway {
       callbacks: this.callbacks,
       sessionGuard: this.sessionGuard
     });
+    this.renameSessionWizard = new RenameSessionWizard({
+      ...transport,
+      callbacks: this.callbacks,
+      sessionGuard: this.sessionGuard
+    });
     this.commandContext = {
       ...transport,
       requireAgent: async topicId => {
@@ -156,6 +163,7 @@ export class TelegramGateway {
       createAgent: (identityId, displayName) => this.createAgent(identityId, displayName),
       creationWizard: this.creationWizard,
       newSessionWizard: this.newSessionWizard,
+      renameSessionWizard: this.renameSessionWizard,
       sessionGuard: this.sessionGuard,
       modelBrowser: this.modelBrowser,
       sessionBrowser: this.sessionBrowser,
@@ -721,6 +729,10 @@ export class TelegramGateway {
       }
       if (topicId && this.newSessionWizard.hasTopic(topicId)) {
         await this.newSessionWizard.finish(topicId, text);
+        return;
+      }
+      if (topicId && this.renameSessionWizard.hasTopic(topicId)) {
+        await this.renameSessionWizard.finish(topicId, text);
         return;
       }
       if (!topicId) return;
